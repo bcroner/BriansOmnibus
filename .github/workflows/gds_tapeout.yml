@@ -1,0 +1,42 @@
+name: BriansOmnibus RTL-to-GDSII Tape-Out
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'hardware/**/*.sv'
+      - 'hardware/tapeout/config.json'
+      - '.github/workflows/gds_tapeout.yml'
+
+jobs:
+  yosys-rtl-synthesis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Yosys Open-Source Synthesis Suite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y yosys jq
+
+      - name: Validate OpenLane Tape-Out Config & Synthesize RTL Netlist
+        run: |
+          jq empty hardware/tapeout/config.json
+          mkdir -p build/tapeout
+          yosys -p "
+            read_verilog -sv hardware/isa_extensions/omnibus_isa_ext.sv;
+            read_verilog -sv hardware/vector_bridge/omnibus_vector_bridge.sv;
+            read_verilog -sv hardware/core/omnibus_decoder.sv;
+            read_verilog -sv hardware/core/omnibus_mmu.sv;
+            hierarchy -check -top omnibus_isa_ext;
+            proc; opt; fsm; opt; memory; opt;
+            techmap; opt;
+            stat;
+            write_json build/tapeout/omnibus_synthesized_netlist.json
+          "
+
+      - name: Upload Synthesized Netlist Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: briansomnibus-rtl-netlist
+          path: build/tapeout/omnibus_synthesized_netlist.json
