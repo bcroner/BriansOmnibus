@@ -1,0 +1,17 @@
+{
+  "name": "BriansOmnibus Multi-ISA Silicon & Hypervisor DevContainer",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "mshr-h.veriloghdl"
+      ]
+    }
+  },
+  "postCreateCommand": "mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON && cmake --build . -j$(nproc)"
+}
