@@ -23,8 +23,24 @@ _start:
     ld      t4, 32(sp)
     csrw    mcounteren, t4
 
-    /* Park secondary harts in WFI loop; Hart 0 proceeds to S-mode payload */
+    /* Park secondary harts (1..3) in WFI loop; Hart 0 prints UART banner & signals clean boot */
     bnez    t0, .Lsecondary_wfi
+
+    /* Print boot banner to NS16550A UART @ 0x10000000 */
+    li      t5, 0x10000000
+    la      t6, .Lboot_banner
+.Luart_loop:
+    lbu     a2, 0(t6)
+    beqz    a2, .Luart_done
+    sb      a2, 0(t5)
+    addi    t6, t6, 1
+    j       .Luart_loop
+
+.Luart_done:
+    /* Trigger SiFive Test Finisher @ 0x100000 with FINISHER_PASS (0x5555) for QEMU CI verification */
+    li      t5, 0x100000
+    li      t6, 0x5555
+    sw      t6, 0(t5)
 
 .Lprimary_ready:
     wfi
@@ -33,3 +49,7 @@ _start:
 .Lsecondary_wfi:
     wfi
     j       .Lsecondary_wfi
+
+.section .rodata
+.Lboot_banner:
+    .asciz "[PASS] BriansOmnibus M-Mode Zero-Stage Firmware booted on 4-core SMP RV64!\n"

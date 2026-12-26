@@ -10,15 +10,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator device-tree-compiler gcc-riscv64-linux-gnu
-      - name: Build All 24 Targets & Cross-Compile RISC-V Firmware Payload
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator device-tree-compiler gcc-riscv64-linux-gnu qemu-system-misc
+      - name: Build All 25 Targets & Cross-Compile RISC-V Firmware
         run: |
           mkdir -p build && cd build
           cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON
           cmake --build . -j$(nproc)
           cd ..
           ./hypervisor/edk2_riscv/build_riscv_payload.sh ./build/riscv_payload
-      - name: Run Complete 24-Target Verification Suite
+      - name: Boot Bare-Metal 4-Core SMP RISC-V Firmware on QEMU
+        run: ./hypervisor/edk2_riscv/verify_qemu_boot.sh ./build/riscv_payload
+      - name: Run Complete 25-Target Verification Suite
         run: |
           ./build/compiler/omnibus_lift --self-test
           ./build/compiler/lifter_test
