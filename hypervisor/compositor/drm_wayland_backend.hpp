@@ -27,6 +27,7 @@ public:
         : crtc_id_(crtc_id), plane_id_(primary_plane_id), daemon_(switcher_) {}
 
     OSTabSwitcher& switcher() noexcept { return switcher_; }
+    [[nodiscard]] const OSTabSwitcher& switcher() const noexcept { return switcher_; }
 
     bool ingest_evdev_packet(const RawEvdevPacket& pkt) noexcept {
         if (pkt.type != 0x01 || pkt.value == 2) return false;
