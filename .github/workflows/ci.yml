@@ -17,7 +17,10 @@ jobs:
         run: |
           ./build/compiler/lifter_test
           ./build/compiler/binary_loader_test
+          ./build/compiler/jit_cache_test
           ./build/hypervisor/tab_switcher_test
+          ./build/hypervisor/hotkey_daemon_test
           ./build/hypervisor/applesmc_test
           ./build/hardware/tb_omnibus_isa_ext
           ./build/hardware/tb_vector_bridge
+          ./build/hardware/tb_rv64_core
