@@ -8,7 +8,7 @@ jobs:
   verify-all-layers:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator device-tree-compiler gcc-riscv64-linux-gnu qemu-system-misc
       - name: Build All 25 Targets & Cross-Compile RISC-V Firmware

@@ -12,7 +12,7 @@ jobs:
   yosys-rtl-synthesis:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Yosys Open-Source Synthesis Suite
         run: |
@@ -36,7 +36,7 @@ jobs:
           "
 
       - name: Upload Synthesized Netlist Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: briansomnibus-rtl-netlist
           path: build/tapeout/omnibus_synthesized_netlist.json
