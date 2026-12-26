@@ -1,5 +1,5 @@
 // BriansOmnibus Two-Stage Hypervisor MMU & Hardware SMC Write-Trap Unit
-// Translates GVA -> GPA -> HPA and traps writes to JIT-cached executable guest pages
+// Synthesizable flat-register RTL compatible with both Verilator and Yosys 0.52+
 
 module omnibus_mmu (
     input  logic        clk,
@@ -22,23 +22,26 @@ module omnibus_mmu (
     output logic        smc_trap_valid,    // Asserted when guest writes to a JIT code page
     output logic [63:0] smc_trap_gpa
 );
-    typedef struct packed {
-        logic        valid;
-        logic        is_jit_code;
-        logic [51:0] gva_vpn;
-        logic [51:0] hpa_ppn;
-    } tlb_entry_t;
+    logic        tlb_valid       [0:15];
+    logic        tlb_is_jit_code [0:15];
+    logic [51:0] tlb_gva_vpn     [0:15];
+    logic [51:0] tlb_hpa_ppn     [0:15];
 
-    tlb_entry_t tlb [0:15];
+    integer i;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            for (int i = 0; i < 16; i++) tlb[i] <= '0;
+            for (i = 0; i < 16; i = i + 1) begin
+                tlb_valid[i]       <= 1'b0;
+                tlb_is_jit_code[i] <= 1'b0;
+                tlb_gva_vpn[i]     <= 52'd0;
+                tlb_hpa_ppn[i]     <= 52'd0;
+            end
         end else if (tlb_we) begin
-            tlb[tlb_slot].valid       <= cfg_valid;
-            tlb[tlb_slot].is_jit_code <= cfg_is_jit_code;
-            tlb[tlb_slot].gva_vpn     <= cfg_gva_vpn;
-            tlb[tlb_slot].hpa_ppn     <= cfg_hpa_ppn;
+            tlb_valid[tlb_slot]       <= cfg_valid;
+            tlb_is_jit_code[tlb_slot] <= cfg_is_jit_code;
+            tlb_gva_vpn[tlb_slot]     <= cfg_gva_vpn;
+            tlb_hpa_ppn[tlb_slot]     <= cfg_hpa_ppn;
         end
     end
 
@@ -54,13 +57,13 @@ module omnibus_mmu (
         smc_trap_gpa   = 64'd0;
 
         if (mem_req_valid) begin
-            for (int i = 0; i < 16; i++) begin
-                if (tlb[i].valid && tlb[i].gva_vpn == req_vpn) begin
+            for (i = 0; i < 16; i = i + 1) begin
+                if (tlb_valid[i] && (tlb_gva_vpn[i] == req_vpn)) begin
                     tlb_hit    = 1'b1;
-                    host_paddr = {tlb[i].hpa_ppn, page_offset};
-                    if (mem_is_write && tlb[i].is_jit_code) begin
+                    host_paddr = {tlb_hpa_ppn[i], page_offset};
+                    if (mem_is_write && tlb_is_jit_code[i]) begin
                         smc_trap_valid = 1'b1;
-                        smc_trap_gpa   = {tlb[i].gva_vpn, page_offset};
+                        smc_trap_gpa   = {tlb_gva_vpn[i], page_offset};
                     end
                 end
             end
