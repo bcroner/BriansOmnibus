@@ -1,0 +1,8 @@
+add_library(omnibus_lifter INTERFACE)
+target_include_directories(omnibus_lifter INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/lifter)
+add_executable(lifter_test lifter/lifter_test.cpp)
+target_link_libraries(lifter_test PRIVATE omnibus_lifter)
+target_compile_features(lifter_test PRIVATE cxx_std_20)
+add_executable(binary_loader_test lifter/binary_loader_test.cpp)
+target_link_libraries(binary_loader_test PRIVATE omnibus_lifter)
+target_compile_features(binary_loader_test PRIVATE cxx_std_20)

@@ -1,0 +1,23 @@
+name: BriansOmnibus CI
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+jobs:
+  verify-all-layers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator
+      - name: Build All Targets
+        run: mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON && cmake --build . -j$(nproc)
+      - name: Run Verification Suite
+        run: |
+          ./build/compiler/lifter_test
+          ./build/compiler/binary_loader_test
+          ./build/hypervisor/tab_switcher_test
+          ./build/hypervisor/applesmc_test
+          ./build/hardware/tb_omnibus_isa_ext
+          ./build/hardware/tb_vector_bridge
