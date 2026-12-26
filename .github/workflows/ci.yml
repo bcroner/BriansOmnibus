@@ -11,14 +11,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator
-      - name: Build All 15 Targets
+      - name: Build All 17 Targets
         run: mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON && cmake --build . -j$(nproc)
-      - name: Run Complete Verification Suite
+      - name: Run Complete 17-Target Verification Suite
         run: |
           ./build/compiler/lifter_test
           ./build/compiler/binary_loader_test
           ./build/compiler/jit_cache_test
           ./build/hypervisor/omnibusd --self-test
+          ./build/hypervisor/kvm_runner_test
           ./build/hypervisor/tab_switcher_test
           ./build/hypervisor/hotkey_daemon_test
           ./build/hypervisor/drm_backend_test
@@ -30,3 +31,4 @@ jobs:
           ./build/hardware/tb_decoder
           ./build/hardware/tb_rv64_cpu
           ./build/hardware/tb_mmu
+          ./build/hardware/tb_soc

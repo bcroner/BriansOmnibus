@@ -1,5 +1,6 @@
 add_library(omnibus_hypervisor INTERFACE)
 target_include_directories(omnibus_hypervisor INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/compositor
     ${CMAKE_CURRENT_SOURCE_DIR}/apple_smc
     ${CMAKE_CURRENT_SOURCE_DIR}/edk2_riscv
@@ -7,6 +8,9 @@ target_include_directories(omnibus_hypervisor INTERFACE
 
 add_executable(omnibusd omnibusd.cpp)
 target_link_libraries(omnibusd PRIVATE omnibus_hypervisor omnibus_lifter)
+
+add_executable(kvm_runner_test kvm_runner_test.cpp)
+target_link_libraries(kvm_runner_test PRIVATE omnibus_hypervisor omnibus_lifter)
 
 add_executable(tab_switcher_test compositor/tab_switcher_test.cpp)
 target_link_libraries(tab_switcher_test PRIVATE omnibus_hypervisor)
