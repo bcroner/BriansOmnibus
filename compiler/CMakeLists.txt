@@ -4,6 +4,9 @@ target_include_directories(omnibus_lifter INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/jit_cache
 )
 
+add_executable(omnibus_lift omnibus_lift.cpp)
+target_link_libraries(omnibus_lift PRIVATE omnibus_lifter)
+
 add_executable(lifter_test lifter/lifter_test.cpp)
 target_link_libraries(lifter_test PRIVATE omnibus_lifter)
 

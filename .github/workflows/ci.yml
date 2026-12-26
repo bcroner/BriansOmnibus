@@ -10,11 +10,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator
-      - name: Build All 20 Targets
-        run: mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON && cmake --build . -j$(nproc)
-      - name: Run Complete 20-Target Verification Suite
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator device-tree-compiler
+      - name: Build All 21 Targets & Compile Device Tree Blob
         run: |
+          mkdir -p build && cd build
+          cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON
+          cmake --build . -j$(nproc)
+          dtc -I dts -O dtb -o omnibus_board.dtb ../hypervisor/edk2_riscv/omnibus_board.dts
+      - name: Run Complete 22-Target Verification Suite
+        run: |
+          ./build/compiler/omnibus_lift --self-test
           ./build/compiler/lifter_test
           ./build/compiler/vector_lifter_test
           ./build/compiler/binary_loader_test
