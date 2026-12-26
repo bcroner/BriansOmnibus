@@ -10,14 +10,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator device-tree-compiler
-      - name: Build All 21 Targets & Compile Device Tree Blob
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator device-tree-compiler gcc-riscv64-linux-gnu
+      - name: Build All 24 Targets & Cross-Compile RISC-V Firmware Payload
         run: |
           mkdir -p build && cd build
           cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON
           cmake --build . -j$(nproc)
-          dtc -I dts -O dtb -o omnibus_board.dtb ../hypervisor/edk2_riscv/omnibus_board.dts
-      - name: Run Complete 22-Target Verification Suite
+          cd ..
+          ./hypervisor/edk2_riscv/build_riscv_payload.sh ./build/riscv_payload
+      - name: Run Complete 24-Target Verification Suite
         run: |
           ./build/compiler/omnibus_lift --self-test
           ./build/compiler/lifter_test
@@ -26,6 +27,7 @@ jobs:
           ./build/compiler/jit_cache_test
           ./build/hypervisor/omnibusd --self-test
           ./build/hypervisor/omnibusd --boot-all --switch-os win11 --snapshot --benchmark-jit
+          ./build/hypervisor/omnibus_tui --snapshot-frame
           ./build/hypervisor/kvm_runner_test
           ./build/hypervisor/linux_kvm_test
           ./build/hypervisor/tab_switcher_test
@@ -33,6 +35,7 @@ jobs:
           ./build/hypervisor/drm_backend_test
           ./build/hypervisor/applesmc_test
           ./build/hypervisor/igdc_snapshot_test
+          ./build/hypervisor/opensbi_platform_test
           ./build/hardware/tb_omnibus_isa_ext
           ./build/hardware/tb_vector_bridge
           ./build/hardware/tb_rv64_core

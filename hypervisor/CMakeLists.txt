@@ -9,6 +9,9 @@ target_include_directories(omnibus_hypervisor INTERFACE
 add_executable(omnibusd omnibusd.cpp)
 target_link_libraries(omnibusd PRIVATE omnibus_hypervisor omnibus_lifter)
 
+add_executable(omnibus_tui omnibus_tui.cpp)
+target_link_libraries(omnibus_tui PRIVATE omnibus_hypervisor omnibus_lifter)
+
 add_executable(kvm_runner_test kvm_runner_test.cpp)
 target_link_libraries(kvm_runner_test PRIVATE omnibus_hypervisor omnibus_lifter)
 
@@ -25,3 +28,6 @@ add_executable(applesmc_test apple_smc/applesmc_test.cpp)
 target_link_libraries(applesmc_test PRIVATE omnibus_hypervisor)
 add_executable(igdc_snapshot_test edk2_riscv/igdc_snapshot_test.cpp)
 target_link_libraries(igdc_snapshot_test PRIVATE omnibus_hypervisor)
+
+add_executable(opensbi_platform_test edk2_riscv/opensbi_platform_test.cpp edk2_riscv/opensbi_platform.c)
+target_link_libraries(opensbi_platform_test PRIVATE omnibus_hypervisor)
