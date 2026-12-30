@@ -1,0 +1,1 @@
+/opt/homebrew/bin/cmake;-E;env;VERILATOR_ROOT=/opt/homebrew/share/verilator;/usr/bin/perl;/opt/homebrew/share/verilator/bin/verilator;--compiler;clang;--prefix;Vomnibus_decoder;--Mdir;/Users/briancroner/Documents/GitHub/BriansOmnibus/hardware/build/CMakeFiles/tb_decoder.dir/Vomnibus_decoder.dir;--make;json;--top;omnibus_decoder;--cc;core/omnibus_decoder.sv

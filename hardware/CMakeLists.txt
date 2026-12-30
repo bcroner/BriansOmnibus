@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(BriansOmnibusHW LANGUAGES CXX)
 find_package(verilator HINTS $ENV{VERILATOR_ROOT})
 if(NOT verilator_FOUND)
     message(FATAL_ERROR "Verilator not found.")
@@ -15,6 +17,9 @@ verilate(tb_rv64_cpu PREFIX Vomnibus_rv64_cpu SOURCES core/omnibus_rv64_cpu.sv c
 add_executable(tb_mmu sim/tb_mmu.cpp)
 verilate(tb_mmu PREFIX Vomnibus_mmu SOURCES core/omnibus_mmu.sv TOP_MODULE omnibus_mmu)
 add_executable(tb_soc sim/tb_soc.cpp)
-verilate(tb_soc PREFIX Vomnibus_soc SOURCES soc/omnibus_soc.sv core/omnibus_rv64_cpu.sv core/omnibus_decoder.sv core/omnibus_rv64_core.sv core/omnibus_mmu.sv isa_extensions/omnibus_isa_ext.sv vector_bridge/omnibus_vector_bridge.sv TOP_MODULE omnibus_soc)
+verilate(tb_soc PREFIX Vomnibus_soc SOURCES soc/omnibus_soc.sv boner_cores/boner_core.sv boner_cores/boner_dma_2sat.sv boner_cores/boner_cluster.sv boner_cores/boner_omnibus_mmio.sv core/omnibus_rv64_cpu.sv core/omnibus_decoder.sv core/omnibus_rv64_core.sv core/omnibus_mmu.sv isa_extensions/omnibus_isa_ext.sv vector_bridge/omnibus_vector_bridge.sv TOP_MODULE omnibus_soc)
 add_executable(tb_quad_cluster sim/tb_quad_cluster.cpp)
 verilate(tb_quad_cluster PREFIX Vomnibus_quad_cluster SOURCES soc/omnibus_quad_cluster.sv core/omnibus_rv64_cpu.sv core/omnibus_decoder.sv core/omnibus_rv64_core.sv core/omnibus_mmu.sv isa_extensions/omnibus_isa_ext.sv vector_bridge/omnibus_vector_bridge.sv TOP_MODULE omnibus_quad_cluster)
+
+add_executable(tb_omnibus_boner sim/tb_omnibus_boner.cpp)
+verilate(tb_omnibus_boner PREFIX Vomnibus_soc SOURCES soc/omnibus_soc.sv boner_cores/boner_core.sv boner_cores/boner_dma_2sat.sv boner_cores/boner_cluster.sv boner_cores/boner_omnibus_mmio.sv core/omnibus_rv64_cpu.sv core/omnibus_decoder.sv core/omnibus_rv64_core.sv core/omnibus_mmu.sv isa_extensions/omnibus_isa_ext.sv vector_bridge/omnibus_vector_bridge.sv TOP_MODULE omnibus_soc)
