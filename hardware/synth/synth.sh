@@ -29,5 +29,5 @@ opt_clean -purge
 tee -o stat.txt stat -liberty cells.lib
 write_verilog -noattr -noexpr netlist.v
 YS
-"$Y" -q -l yosys.log run.ys > /dev/null
+"$Y" -q -w 'Replacing memory' -l yosys.log run.ys > /dev/null
 echo "$TOP: $(grep 'Chip area' stat.txt | tail -1 | sed 's/.*: *//') um2; $(grep -oE 'Delay = *[0-9.]+ ps' abc.log | tail -1)"
