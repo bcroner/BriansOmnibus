@@ -69,7 +69,7 @@ module omnibus_fpu #(
 
     // ---------------- helpers ----------------
     function automatic logic [63:0] unbox(input logic [63:0] v);
-        return (v[63:32] == 32'hFFFF_FFFF) ? v : QNAN_S;
+        unbox = (v[63:32] == 32'hFFFF_FFFF) ? v : QNAN_S;
     endfunction
 
     function automatic unp_t unpack(input logic d, input logic [63:0] raw);
@@ -113,25 +113,25 @@ module omnibus_fpu #(
                 u.e = 16'($signed({8'd0, v[30:23]}) - 16'sd127);
             end
         end
-        return u;
+        unpack = u;
     endfunction
 
     function automatic logic rnd_up(input logic [2:0] rm, input logic s, input logic lsb,
                                     input logic g, input logic rest);
         case (rm)
-            RNE:     return g && (rest || lsb);
-            RTZ:     return 1'b0;
-            RDN:     return s && (g || rest);
-            RUP:     return !s && (g || rest);
-            default: return g;                                   // RMM
+            RNE:     rnd_up = g && (rest || lsb);
+            RTZ:     rnd_up = 1'b0;
+            RDN:     rnd_up = s && (g || rest);
+            RUP:     rnd_up = !s && (g || rest);
+            default: rnd_up = g;                                   // RMM
         endcase
     endfunction
 
     function automatic logic [63:0] mk_inf(input logic d, input logic s);
-        return d ? {s, 11'h7FF, 52'd0} : BOX | {32'd0, s, 8'hFF, 23'd0};
+        mk_inf = d ? {s, 11'h7FF, 52'd0} : BOX | {32'd0, s, 8'hFF, 23'd0};
     endfunction
     function automatic logic [63:0] mk_zero(input logic d, input logic s);
-        return d ? {s, 63'd0} : BOX | {32'd0, s, 31'd0};
+        mk_zero = d ? {s, 63'd0} : BOX | {32'd0, s, 31'd0};
     endfunction
 
     // ================================================================ input register -> E1
@@ -182,7 +182,7 @@ module omnibus_fpu #(
     wire [4:0] f5    = op2[31:27];
     wire       dbl   = op2[25];
     wire [2:0] f3    = op2[14:12];
-    wire       is_fma = opc2 inside {7'b1000011, 7'b1000111, 7'b1001011, 7'b1001111};
+    wire       is_fma = (opc2[6:4] == 3'b100) && (opc2[1:0] == 2'b11);
     wire       is_div = !is_fma && (f5 == 5'b00011);
     wire       is_sqrt = !is_fma && (f5 == 5'b01011);
     wire       is_toint = !is_fma && (f5 == 5'b11000);
@@ -601,7 +601,7 @@ module omnibus_fpu #(
     end
 
     // Nothing may enter behind a divide or square root until it is back in the pipeline.
-    wire in_iter = !(op_i[6:0] inside {7'b1000011, 7'b1000111, 7'b1001011, 7'b1001111}) &&
+    wire in_iter = (op_i[6:4] != 3'b100) &&
                    (op_i[31:27] == 5'b00011 || op_i[31:27] == 5'b01011);
     logic hold;
     always_ff @(posedge clk or negedge rst_n) begin
