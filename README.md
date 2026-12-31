@@ -13,9 +13,9 @@ flowchart LR
     end
     subgraph SoC["omnibus_soc.sv"]
         subgraph CL["omnibus_quad_cluster.sv: 4 harts, coherent L1s"]
-            CPU["omnibus_rv64_cpu.sv<br/>RV64IMAFD + vectors<br/>+ X-Omnibus flags + TSO"]
+            CPU["omnibus_rv64_cpu.sv<br/>RV64GC + vectors, M/S/U, Sv39<br/>+ X-Omnibus flags + TSO"]
         end
-        DEV["UART, timers, SMC trap unit,<br/>BriansBonerCores accelerator"]
+        DEV["UART, PLIC, timers, SMC trap unit,<br/>BriansBonerCores accelerator"]
     end
     LIFT -- "X-Omnibus code" --> CL
     LIFT -- "--portable: plain RV64GCV" --> Q["QEMU or any<br/>RV64GCV machine"]
@@ -28,8 +28,10 @@ What works, checked by CI on every push:
 
 - **Real programs, end to end.** 50 C functions are compiled into a Windows x86-64 DLL (MinGW GCC) and a macOS ARM64 dylib (Clang), translated, and run. Every result and every byte of memory matches the same source compiled natively. This is repeated at `-O0` to `-O3` and `-Os`, and for x86 with SSE4.1 and AVX2.
 - **On the processor itself.** All 50 also run on the SoC RTL in simulation, with the same results.
-- **The core** passes the official riscv-tests for RV64I, M, A, F and D and the machine-mode tests that apply, with fixed and random memory delays.
-- **Floating point is IEEE 754**, single and double, scalar and vector, with all rounding modes, subnormals and exception flags. Random programs covering every operation give the same results and flags on the RTL and on QEMU, as do random integer vector programs.
+- **It boots Linux.** OpenSBI 1.6, Linux 6.12 and a BusyBox shell built against glibc run on the SoC RTL, answer typed commands and power off cleanly. Floating point done by `awk` prints the same digits as on an x86 PC. ([boot log](docs/linux-boot.log))
+- **The core** is RV64GC with machine, supervisor and user modes and Sv39 virtual memory. It passes 244 official riscv-tests, with fixed and random memory delays; that includes the user-level suites under virtual memory with demand paging.
+- **The FPU is pipelined**: seven stages, one operation per cycle, with dependencies tracked per register. Vector elements stream through the same unit.
+- **Floating point is IEEE 754**, single and double, scalar and vector, with all rounding modes, subnormals and exception flags. Random programs, covering every operation and long chains of dependent ones, give the same results and flags on the RTL and on QEMU, as do random integer vector programs.
 - **Total store order is real.** In a two-hart litmus test, stores are seen out of order with `CSR 0x7C0 = 0` and never with `CSR 0x7C0 = 1`.
 - **Self-modifying code** traps before the store happens, so a translation can be dropped in time.
 - **One firmware image** boots all four harts on QEMU's `virt` machine and on the RTL.
@@ -46,11 +48,12 @@ Both columns merge compare-and-branch pairs. Without that (`--no-fuse`) the x86 
 ### What it does not do
 
 - **It does not run Windows or macOS on the RISC-V core.** `omnibus_lift` translates user-level code from one image. Imported functions, system calls, exceptions and threads are not provided. An operating system needs a complete emulated PC, which `omnibusd` starts with QEMU.
-- The core is machine-mode only: no S-mode, page tables, hypervisor extension or compressed instructions, so it does not boot Linux. [BriansRISCV](https://github.com/bcroner/BriansRISCV) does.
+- Linux and the x86/ARM features do not meet yet. Linux runs ordinary RISC-V programs; it does not know about the flags register or the ordering switch, so it does not save them when it switches programs. Translated code that uses X-Omnibus runs bare-metal only.
+- No physical memory protection (PMP): a kernel can overwrite the firmware. Also missing: the hypervisor extension, Sv48, address-space IDs and debug triggers.
 - The translator covers the instructions compilers commonly emit, not all of x86 or ARM. Anything else is reported by address and stops the build (see below). Jump tables are not followed: the translator points out such jumps, and one that leaves the translated code stops at `EBREAK`. Compile with `-fno-jump-tables` to avoid them.
 - x86's AF flag, x87, MMX, AVX-512, segment registers and 8/16-bit locked operations are not supported; on ARM, V12-V15 are not. Floating-point NaN sign bits can differ from real hardware.
-- Vector support is the subset the translator emits (LMUL = 1, no masked operations, no half precision, no widening floating point), not the whole V extension.
-- The FPU computes everything except divide and square root in one long combinational step. That is fine for simulation, but a real chip would have to pipeline it, so floating-point cycle counts here are optimistic.
+- Vector support is the subset the translator emits (LMUL = 1, no masked operations, no half precision, no widening floating point), not the whole V extension. Linux is therefore not told about it.
+- The FPU's stages were divided by hand, not by timing analysis. No clock speed has been measured for any part of the design.
 - Nothing has been taped out. CI runs Yosys on four blocks only; the whole core has not been through synthesis or place and route.
 - No DRM/KMS display output: the surface switcher keeps track of which guest is in front and hands the buffer to a sink you attach.
 
@@ -92,6 +95,15 @@ build/hardware/omnibus_sim program.elf --stats          # --trace prints every r
 
 `hardware/sim/sw/` has the start-up code, linker script and examples.
 
+**Boot Linux on the RTL:**
+
+```bash
+software/linux/build.sh                                 # fetches and builds OpenSBI, Linux and BusyBox
+tools/boot_linux.sh build/hardware/omnibus_sim1 build/linux/linux1.bin
+```
+
+This needs `flex`, `bison`, `bc`, `dtc` and `riscv64-linux-gnu-gcc` with its static glibc. `omnibus_sim1` is the SoC with one hart, which simulates faster. The boot, the test commands and the shutdown take 219 million cycles, half an hour or more of simulation. For four harts, build with `HARTS=4` and pass `omnibus_sim`, `linux4.bin` and `4`. With `qemu` in place of the simulator, the same image runs on QEMU.
+
 **The daemon:**
 
 ```bash
@@ -132,7 +144,8 @@ A store to a watched page traps with `mcause` 24 and the guest address in `mtval
 | :--- | :--- |
 | `0x0010_0000` | Test finisher |
 | `0x0200_0000` | CLINT: software interrupts and timers |
-| `0x1000_0000` | UART |
+| `0x0C00_0000` | PLIC: UART on source 10, M and S mode of every hart |
+| `0x1000_0000` | UART (16550) |
 | `0x2000_0000` | SMC trap unit and page-watch table (registers listed in `omnibus_soc.sv`) |
 | `0x3000_0000` | AppleSMC window, answered by the host side |
 | `0x3000_1000` | VirtIO window, answered by the host side |
@@ -145,6 +158,7 @@ A store to a watched page traps with `mcause` 24 and the guest address in `mtval
 | :--- | :--- |
 | `hardware/` | RTL, simulator, bare-metal tests |
 | `compiler/` | Loader, x86-64 and ARM64 front ends, RV64 assembler, translation cache |
+| `software/linux/` | Linux image: kernel configuration, device tree, root file system |
 | `hypervisor/` | Firmware, KVM and io_uring code, guest launcher, snapshots, surface switching |
 | `tools/` | End-to-end test scripts |
 | `docs/` | Design notes, including plans that are not built |
@@ -155,7 +169,7 @@ Copyright (C) 2026 Brian Edward Croner / RZN AI, LLC.
 
 BriansOmnibus, hardware and software, is licensed under the **GNU Affero General Public License, version 3 only** (`AGPL-3.0-only`; full text in `LICENSE`). Anyone who distributes a modified version, or lets people use one over a network, must offer them its source under the same license. For commercial silicon IP or proprietary licensing, contact [RZN AI, LLC](https://rznai.com).
 
-The FPU (`hardware/core/omnibus_fpu.sv`) comes from [BriansRISCV](https://github.com/bcroner/BriansRISCV) and the 3SAT/2SAT accelerator (`hardware/boner_cores/`) from [BriansBonerCores](https://github.com/bcroner/BriansBonerCores), both also under the AGPL.
+The FPU's arithmetic, the compressed-instruction expander, the PLIC, the UART and the Linux configuration come from [BriansRISCV](https://github.com/bcroner/BriansRISCV) and the 3SAT/2SAT accelerator (`hardware/boner_cores/`) from [BriansBonerCores](https://github.com/bcroner/BriansBonerCores), both also under the AGPL.
 
 Release v0.1.0 was published under Apache-2.0 OR GPL-3.0-only and stays available under those terms.
 
