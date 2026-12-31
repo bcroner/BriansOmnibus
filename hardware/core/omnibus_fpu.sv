@@ -72,11 +72,25 @@ module omnibus_fpu #(
         unbox = (v[63:32] == 32'hFFFF_FFFF) ? v : QNAN_S;
     endfunction
 
+    // Shift out leading zeros in log2 steps: {shift count, normalized value}
+    function automatic logic [58:0] norm53(input logic [52:0] v);
+        logic [52:0] t;
+        logic [5:0]  n;
+        t = v; n = 6'd0;
+        if (t[52:21] == 32'd0) begin n[5] = 1'b1; t = {t[20:0], 32'd0}; end
+        if (t[52:37] == 16'd0) begin n[4] = 1'b1; t = {t[36:0], 16'd0}; end
+        if (t[52:45] == 8'd0)  begin n[3] = 1'b1; t = {t[44:0], 8'd0}; end
+        if (t[52:49] == 4'd0)  begin n[2] = 1'b1; t = {t[48:0], 4'd0}; end
+        if (t[52:51] == 2'd0)  begin n[1] = 1'b1; t = {t[50:0], 2'd0}; end
+        if (t[52] == 1'b0)     begin n[0] = 1'b1; t = {t[51:0], 1'b0}; end
+        norm53 = {n, t};
+    endfunction
+
     function automatic unp_t unpack(input logic d, input logic [63:0] raw);
         unp_t        u;
         logic [10:0] ex;
         logic [52:0] mm;
-        int          sh;
+        logic [5:0]  sh;
         u = '0;
         if (d) begin
             u.s = raw[63]; ex = raw[62:52]; mm = {1'b0, raw[51:0]};
@@ -85,10 +99,8 @@ module omnibus_fpu #(
             end else if (ex == '0) begin
                 if (raw[51:0] == '0) u.zero = 1'b1;
                 else begin
-                    sh = 0;
-                    for (int i = 52; i >= 0; i--) if (mm[i] == 1'b0 && sh == 52 - i) sh = sh + 1;
-                    u.m = mm << sh;
-                    u.e = 16'(-1022 - sh);
+                    {sh, u.m} = norm53(mm);
+                    u.e = -16'sd1022 - $signed({10'd0, sh});
                 end
             end else begin
                 u.m = {1'b1, raw[51:0]};
@@ -103,10 +115,8 @@ module omnibus_fpu #(
             end else if (v[30:23] == '0) begin
                 if (v[22:0] == '0) u.zero = 1'b1;
                 else begin
-                    sh = 0;
-                    for (int i = 52; i >= 0; i--) if (mm[i] == 1'b0 && sh == 52 - i) sh = sh + 1;
-                    u.m = mm << sh;
-                    u.e = 16'(-126 - sh);
+                    {sh, u.m} = norm53(mm);
+                    u.e = -16'sd126 - $signed({10'd0, sh});
                 end
             end else begin
                 u.m = {1'b1, v[22:0], 29'd0};
@@ -452,14 +462,21 @@ module omnibus_fpu #(
         if (it_done) begin
             byp6 <= 1'b0; d6 <= it_d; s6 <= it_s; st6 <= it_st; tag6 <= it_tag; rm6 <= it_rm; m6 <= it_m; e6 <= it_e; fl6 <= 5'd0; res6 <= 64'd0;
         end else if (v5) begin
-            int           lz;
+            logic [8:0]   lz;                                  // in log2 steps, like norm53
             logic [256:0] T;
-            lz = 0;
-            for (int i = 256; i >= 0; i--) if (S5[i] == 1'b0 && lz == 256 - i) lz = lz + 1;
-            T   = S5 << lz;
+            T = S5; lz = 9'd0;
+            if (T[256:1]   == 256'd0) begin lz[8] = 1'b1; T = {T[0], 256'd0}; end
+            if (T[256:129] == 128'd0) begin lz[7] = 1'b1; T = {T[128:0], 128'd0}; end
+            if (T[256:193] == 64'd0)  begin lz[6] = 1'b1; T = {T[192:0], 64'd0}; end
+            if (T[256:225] == 32'd0)  begin lz[5] = 1'b1; T = {T[224:0], 32'd0}; end
+            if (T[256:241] == 16'd0)  begin lz[4] = 1'b1; T = {T[240:0], 16'd0}; end
+            if (T[256:249] == 8'd0)   begin lz[3] = 1'b1; T = {T[248:0], 8'd0}; end
+            if (T[256:253] == 4'd0)   begin lz[2] = 1'b1; T = {T[252:0], 4'd0}; end
+            if (T[256:255] == 2'd0)   begin lz[1] = 1'b1; T = {T[254:0], 2'd0}; end
+            if (T[256]     == 1'b0)   begin lz[0] = 1'b1; T = {T[255:0], 1'b0}; end
             m6  <= T[256:193];
             st6 <= (T[192:0] != 193'd0);
-            e6  <= 16'(int'(e5) + 1 - lz);
+            e6  <= e5 + 16'sd1 - $signed({7'd0, lz});
             s6  <= s5; d6 <= d5; tag6 <= tag5; rm6 <= rm5; fl6 <= fl5;
             byp6 <= byp5 || (S5 == 257'd0);
             res6 <= byp5 ? res5 : mk_zero(d5, rm5 == RDN);     // exact cancellation
