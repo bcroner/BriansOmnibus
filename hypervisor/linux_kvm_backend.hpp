@@ -92,10 +92,11 @@ public:
 
 private:
     explicit KvmVm(KvmIoUringRunner& r) noexcept : runner_(r) {}
-    KvmIoUringRunner& runner_;
-    int      kvm_ = -1, vm_ = -1, vcpu_ = -1;
+    [[maybe_unused]] KvmIoUringRunner& runner_;        // the unused ones are used on Linux only
+    [[maybe_unused]] int kvm_ = -1, vm_ = -1;
+    int      vcpu_ = -1;
     uint8_t* ram_ = nullptr;
-    uint64_t ram_len_ = 0, ram_base_ = 0;
+    [[maybe_unused]] uint64_t ram_len_ = 0, ram_base_ = 0;
     uint32_t last_reason_ = 0;
 #if defined(__linux__)
     kvm_run* run_ = nullptr;
