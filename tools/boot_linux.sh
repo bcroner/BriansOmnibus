@@ -30,7 +30,7 @@ need "200 199 198 "
 grep -Eq '^ *[0-9]+: .*[1-9].*PLIC.* ttyS0' <<< "$out" || { echo "[FAIL] no UART interrupts"; exit 1; }
 if [ "${XOMNIBUS:-0}" = 1 ]; then
     if [ "$SIM" = qemu ]; then need "unhandled signal 4"      # a hart without X-Omnibus: the program dies, the kernel does not
-    else need "gcd 21"; need "[PASS] X-Omnibus state survives"; need "x86 identical"; need "arm identical"; fi
+    else need "gcd 9"; need "[PASS] X-Omnibus state survives"; need "x86 identical"; need "arm identical"; fi
 fi
 need "reboot: Power down"
 if [ "$SIM" = qemu ]; then out="$(grep -v 'unhandled signal 4 .* in xomni' <<< "$out")"; fi

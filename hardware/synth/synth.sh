@@ -6,6 +6,7 @@
 set -euo pipefail
 TOP="$1"; LIB="$2"; H="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; W="${3:-$H/../build/synth/$1}"
 Y="${YOSYS:-yosys}"
+FLAT=-flatten; if [ "${KEEP_HIERARCHY:-0}" = 1 ]; then FLAT=; fi      # block by block: quicker, sizes less well across blocks
 mkdir -p "$W"; cp "$LIB" "$W/cells.lib"; cd "$W"
 # the wasm build of Yosys sees only this directory
 rm -rf rtl; mkdir rtl; cp "$H"/core/*.sv "$H"/isa_extensions/omnibus_isa_ext.sv "$H"/vector_bridge/omnibus_vector_bridge.sv rtl/
@@ -16,7 +17,7 @@ cat > run.ys <<YS
 read_verilog -sv rtl/*.sv
 hierarchy -check -top $TOP
 check -assert
-synth -top $TOP -flatten -noshare -booth -run begin:fine
+synth -top $TOP $FLAT -noshare -booth -run begin:fine
 opt -fast -mux_undef -undriven -fine
 memory_map
 opt -undriven -fine

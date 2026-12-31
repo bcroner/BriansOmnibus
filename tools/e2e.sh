@@ -82,7 +82,7 @@ linux)                                   # translated programs for Linux on the 
             "$G/driver.c" blob.S -Wl,-Ttext=0x80000000 -Wl,--section-start=.lift=$BASE -Wl,--build-id=none -o "$dest/xlate-$isa" 2> cc.log || { cat cc.log; exit 1; }
         md5sum < want.txt | cut -d' ' -f1 > "$dest/xlate-$isa.md5"
     done
-    "$lift" guest.dylib --elf "$dest/gcd" --call gcd --args 1071,462
+    "$lift" guest.dylib --elf "$dest/gcd" --call gcd --args 0x5A000000000,0x240000000
     "$rv" -O2 -Wall -Wextra -static "$ROOT/software/linux/tests/xomni.c" -o "$dest/xomni" -lpthread
     echo "[PASS] wrote xlate-x86, xlate-arm, gcd and xomni" ;;
 cli)
