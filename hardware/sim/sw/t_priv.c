@@ -96,6 +96,7 @@ int main(int hart) {
     for (volatile int i = 0; i < 100; ++i) {}
     CHECK(csr_read(mip) & 0x200);
     csr_clear(mip, 0x200); CHECK(csr_read(mip) & 0x200);                // the wire, not a latched bit
+    csr_set(mip, 2); csr_clear(mip, 2);                                 // changing another bit must not latch the wire
     UART8(1) = 0; CHECK(PLIC(0x201004) == 10); PLIC(0x201004) = 10; CHECK(!(csr_read(mip) & 0x200));
     put_str("[PASS] supervisor mode, Sv39 and PLIC\n");
     return 0;
