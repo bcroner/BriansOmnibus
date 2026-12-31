@@ -28,7 +28,7 @@ What works, checked by CI on every push:
 
 - **Real programs, end to end.** 50 C functions are compiled into a Windows x86-64 DLL (MinGW GCC) and a macOS ARM64 dylib (Clang), translated, and run. Every result and every byte of memory matches the same source compiled natively. This is repeated at `-O0` to `-O3` and `-Os`, and for x86 with SSE4.1 and AVX2.
 - **On the processor itself.** All 50 also run on the SoC RTL in simulation, with the same results.
-- **It boots Linux.** OpenSBI 1.6, Linux 6.12 and a BusyBox shell built against glibc run on the SoC RTL, answer typed commands and power off cleanly. Floating point done by `awk` prints the same digits as on an x86 PC. ([boot log](docs/linux-boot.log))
+- **It boots Linux.** OpenSBI 1.6, Linux 6.12 and a BusyBox shell built against glibc run on the SoC RTL, answer typed commands and power off cleanly. Floating point done by `awk` prints the same digits as on an x86 PC. This works with one hart ([boot log](docs/linux-boot.log)) and with all four ([boot log](docs/linux-smp-boot.log)); CI boots one.
 - **The core** is RV64GC with machine, supervisor and user modes and Sv39 virtual memory. It passes 244 official riscv-tests, with fixed and random memory delays; that includes the user-level suites under virtual memory with demand paging.
 - **The FPU is pipelined**: seven stages, one operation per cycle, with dependencies tracked per register. Vector elements stream through the same unit.
 - **Floating point is IEEE 754**, single and double, scalar and vector, with all rounding modes, subnormals and exception flags. Random programs, covering every operation and long chains of dependent ones, give the same results and flags on the RTL and on QEMU, as do random integer vector programs.
