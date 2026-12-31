@@ -1,42 +1,80 @@
-name: BriansOmnibus RTL-to-GDSII Tape-Out
-
+name: BriansOmnibus silicon check
+# Whole hart: synthesis to SkyWater 130 nm cells and static timing. FPU: placed and routed as well.
 on:
   workflow_dispatch:
+    inputs:
+      pnr_design:
+        description: Module to place and route
+        default: omnibus_fpu
+      clock_ps:
+        description: Clock period, picoseconds
+        default: "14000"
   push:
     paths:
-      - 'hardware/**/*.sv'
-      - 'hardware/tapeout/config.json'
+      - 'hardware/core/**'
+      - 'hardware/isa_extensions/**'
+      - 'hardware/vector_bridge/**'
+      - 'hardware/synth/**'
       - '.github/workflows/gds_tapeout.yml'
-
 jobs:
-  yosys-rtl-synthesis:
-    runs-on: ubuntu-latest
+  place-and-route:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    container:
+      image: openroad/orfs:latest
+      options: --user root
+    env:
+      DESIGN_NAME: ${{ inputs.pnr_design || 'omnibus_fpu' }}
+      CLOCK_PS: ${{ inputs.clock_ps || '14000' }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install Yosys Open-Source Synthesis Suite
+      - name: Synthesize
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y yosys jq
-
-      - name: Validate OpenLane Tape-Out Config & Synthesize RTL Netlist
+          source /OpenROAD-flow-scripts/env.sh
+          LIB=/OpenROAD-flow-scripts/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
+          hardware/synth/synth.sh $DESIGN_NAME $LIB $PWD/work
+          TOP=$DESIGN_NAME PS=$CLOCK_PS DIR=$PWD/work sta -exit hardware/synth/sta.tcl | tee synth-timing.txt | tail -2
+      - name: Place and route
+        shell: bash
         run: |
-          jq empty hardware/tapeout/config.json
-          mkdir -p build/tapeout
-          yosys -p "
-            read_verilog -sv hardware/isa_extensions/omnibus_isa_ext.sv;
-            read_verilog -sv hardware/vector_bridge/omnibus_vector_bridge.sv;
-            read_verilog -sv hardware/core/omnibus_decoder.sv;
-            read_verilog -sv hardware/core/omnibus_mmu.sv;
-            hierarchy -check -top omnibus_isa_ext;
-            proc; opt; fsm; opt; memory; opt;
-            techmap; opt;
-            stat;
-            write_json build/tapeout/omnibus_synthesized_netlist.json
-          "
-
-      - name: Upload Synthesized Netlist Artifact
-        uses: actions/upload-artifact@v5
+          source /OpenROAD-flow-scripts/env.sh
+          export NETLIST=$PWD/work/netlist.v
+          make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=$PWD/hardware/synth/pnr/config.mk NUM_CORES=$(nproc)
+      - name: Collect reports
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out; cp synth-timing.txt work/stat.txt out/ || true
+          F=/OpenROAD-flow-scripts/flow
+          cp -r $F/reports $F/logs out/ || true
+          cp $F/results/sky130hd/$DESIGN_NAME/base/6_final.{gds,def,sdc,v} out/ || true
+          grep -hA3 "report_worst_slack\|report_clock_min_period\|report_design_area" $F/reports/sky130hd/$DESIGN_NAME/base/6_finish.rpt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: briansomnibus-rtl-netlist
-          path: build/tapeout/omnibus_synthesized_netlist.json
+          name: pnr-${{ inputs.pnr_design || 'omnibus_fpu' }}
+          path: out
+  whole-hart-synthesis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    container:
+      image: openroad/orfs:latest
+      options: --user root
+    steps:
+      - uses: actions/checkout@v5
+      - name: Synthesize and time the whole hart
+        shell: bash
+        run: |
+          source /OpenROAD-flow-scripts/env.sh
+          LIB=/OpenROAD-flow-scripts/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
+          hardware/synth/synth.sh omnibus_rv64_cpu $LIB $PWD/work
+          TOP=omnibus_rv64_cpu PS=14000 DIR=$PWD/work sta -exit hardware/synth/sta.tcl | tee timing.txt | tail -60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: whole-hart
+          path: |
+            timing.txt
+            work/stat.txt
+            work/netlist.v
