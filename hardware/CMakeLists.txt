@@ -4,15 +4,23 @@ if(NOT verilator_FOUND)
 endif()
 
 set(CORE core/omnibus_rv64_cpu.sv core/omnibus_decoder.sv core/omnibus_alu.sv core/omnibus_muldiv.sv core/omnibus_mmu.sv core/omnibus_fpu.sv
+         core/omnibus_sv39.sv core/omnibus_rvc.sv
          core/omnibus_vector_unit.sv isa_extensions/omnibus_isa_ext.sv vector_bridge/omnibus_vector_bridge.sv)
 set(BONER boner_cores/boner_core.sv boner_cores/boner_cluster.sv boner_cores/boner_dma_2sat.sv boner_cores/boner_omnibus_mmio.sv)
+set(SOC soc/omnibus_soc.sv soc/omnibus_quad_cluster.sv soc/omnibus_plic.sv soc/omnibus_uart.sv)
 set(VFLAGS -O3 --x-assign unique --x-initial unique -Wno-fatal)
 
 # The whole SoC: runs any bare-metal RV64 ELF.
 add_executable(omnibus_sim sim/omnibus_sim.cpp)
 target_compile_options(omnibus_sim PRIVATE -O2)
 verilate(omnibus_sim PREFIX Vomnibus_soc TOP_MODULE omnibus_soc VERILATOR_ARGS ${VFLAGS}
-         SOURCES soc/omnibus_soc.sv soc/omnibus_quad_cluster.sv ${CORE} ${BONER})
+         SOURCES ${SOC} ${CORE} ${BONER})
+
+# The same SoC with one hart, about three times faster to simulate: for booting Linux.
+add_executable(omnibus_sim1 sim/omnibus_sim.cpp)
+target_compile_options(omnibus_sim1 PRIVATE -O2)
+verilate(omnibus_sim1 PREFIX Vomnibus_soc TOP_MODULE omnibus_soc VERILATOR_ARGS ${VFLAGS} -GHARTS=1
+         SOURCES ${SOC} ${CORE} ${BONER})
 
 # Block tests
 foreach(b isa_ext:isa_extensions decoder:core mmu:core vector_bridge:vector_bridge)
@@ -33,7 +41,7 @@ add_test(NAME rtl.fpu_pipeline COMMAND tb_fpu)
 
 set(E2E ${CMAKE_SOURCE_DIR}/tools/e2e.sh)
 set(SIM $<TARGET_FILE:omnibus_sim>)
-foreach(t must_fail flags tso smc smp dev fpu)
+foreach(t must_fail flags tso smc smp dev fpu priv)
     add_test(NAME rtl.${t} COMMAND ${E2E} bare ${SIM} t_${t})
 endforeach()
 foreach(seed RANGE 1 8)

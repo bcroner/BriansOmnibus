@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ clang lld verilator device-tree-compiler \
-            gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu gcc-mingw-w64-x86-64 qemu-system-misc qemu-user
+            gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf gcc-riscv64-linux-gnu gcc-mingw-w64-x86-64 qemu-system-misc qemu-user
       - name: Allow KVM
         run: |
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
@@ -43,6 +43,30 @@ jobs:
           cmake -G Ninja -S . -B build -DOMNIBUS_SANITIZE=ON -DOMNIBUS_ENABLE_VERILATOR=OFF -DOMNIBUS_REQUIRE_ALL_TESTS=ON
           cmake --build build
           ctest --test-dir build -j$(nproc) --output-on-failure
+  linux-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ verilator device-tree-compiler flex bison bc \
+            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-system-misc
+      - name: Build OpenSBI, Linux and BusyBox
+        run: software/linux/build.sh build/linux && HARTS=4 software/linux/build.sh build/linux
+      - name: Boot on QEMU
+        run: tools/boot_linux.sh qemu build/linux/linux4.bin 4 qemu-boot.log
+      - name: Boot on the RTL, one hart
+        run: |
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target omnibus_sim1
+          tools/boot_linux.sh build/hardware/omnibus_sim1 build/linux/linux1.bin 1 rtl-boot.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-logs
+          path: "*-boot.log*"
   macos:
     runs-on: macos-latest
     steps:
