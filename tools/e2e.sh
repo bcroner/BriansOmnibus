@@ -7,6 +7,7 @@
 #   e2e.sh cli LIFT                                the command-line tool, including --elf
 #   e2e.sh bare SIM TEST                           hardware/sim/sw/TEST.c on the RTL
 #   e2e.sh vector SIM SEED                         random vector program: RTL against QEMU
+#   e2e.sh float SIM SEED                          random floating-point program: RTL against QEMU
 #   e2e.sh firmware [SIM]                          boot firmware on QEMU, or on the RTL
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -95,18 +96,22 @@ cli)
     "$lift" u.dll --bin u.bin --allow-unsupported 2>/dev/null && [ -s u.bin ]
     echo "[PASS] command line" ;;
 bare)
-    bare_cc -march=rv64ima_zicsr_zifencei -mabi=lp64 "$SW/crt0.S" "$SW/rt.c" "$SW/$2.c" -o t.elf
+    arch="-march=rv64ima_zicsr_zifencei -mabi=lp64"
+    if [ "$2" = t_fpu ]; then arch="-march=rv64imafdv_zicsr_zifencei -mabi=lp64d"; fi
+    # shellcheck disable=SC2086
+    bare_cc $arch "$SW/crt0.S" "$SW/rt.c" "$SW/$2.c" -o t.elf
     if [ "$2" = t_must_fail ]; then
         if "$1" t.elf 2> log; then echo "[FAIL] a failing program was reported as passing"; exit 1; fi
         grep -q 'test 7' log && echo "[PASS] failures are reported"
-    else "$1" t.elf --cycles 100000000 --expect "[PASS]"; fi ;;
-vector)
+    else "$1" t.elf --cycles 5000000 --expect "[PASS]"; fi ;;
+vector|float)
     q="$(pick qemu-system-riscv64)"
-    python3 "$SW/mkvec.py" "$2" > v.c
-    bare_cc -march=rv64imav_zicsr_zifencei -mabi=lp64d "$SW/crt0.S" "$SW/rt.c" v.c -o v.elf
+    gen=mkvec.py; if [ "$mode" = float ]; then gen=mkfp.py; fi
+    python3 "$SW/$gen" "$2" > v.c
+    bare_cc -march=rv64imafdv_zicsr_zifencei -mabi=lp64d "$SW/crt0.S" "$SW/rt.c" v.c -o v.elf
     timeout 60 "$q" -M virt -cpu rv64,v=true,vlen=512 -smp 4 -bios none -display none -monitor none -serial stdio -kernel v.elf < /dev/null > qemu.txt 2> qemu.log
-    "$1" v.elf --cycles 100000000 --expect "[PASS]" > rtl.txt
-    cmp qemu.txt rtl.txt; tail -1 rtl.txt ;;
+    "$1" v.elf --cycles 20000000 --expect "[PASS]" > rtl.txt
+    diff qemu.txt rtl.txt > diff.txt || { echo "[FAIL] QEMU < and RTL > differ:"; head -6 diff.txt; exit 1; }; tail -1 rtl.txt ;;
 firmware)
     pick riscv64-linux-gnu-gcc > /dev/null; pick dtc > /dev/null
     "$ROOT/hypervisor/edk2_riscv/build_riscv_payload.sh" "$WORK"

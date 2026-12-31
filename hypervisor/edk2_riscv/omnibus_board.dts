@@ -1,5 +1,5 @@
 /dts-v1/;
-/* Describes hardware/soc/omnibus_soc.sv as it is: M-mode RV64IMA harts, no PLIC, no S-mode MMU. */
+/* Describes hardware/soc/omnibus_soc.sv as it is: M-mode RV64IMAFD harts, no PLIC, no S-mode MMU. */
 
 / {
     #address-cells = <2>;
@@ -21,7 +21,7 @@
             reg = <0>;
             status = "okay";
             compatible = "briansomnibus,rv64-core", "riscv";
-            riscv,isa = "rv64ima_zicsr_zifencei_xomnibus";
+            riscv,isa = "rv64imafd_zicsr_zifencei_xomnibus";
             briansomnibus,role = "linux-host-hart";
             cpu0_intc: interrupt-controller {
                 #interrupt-cells = <1>;
@@ -35,7 +35,7 @@
             reg = <1>;
             status = "okay";
             compatible = "briansomnibus,rv64-core", "riscv";
-            riscv,isa = "rv64ima_zicsr_zifencei_xomnibus";
+            riscv,isa = "rv64imafd_zicsr_zifencei_xomnibus";
             briansomnibus,role = "windows11-x86-arm-hart";
             cpu1_intc: interrupt-controller {
                 #interrupt-cells = <1>;
@@ -49,7 +49,7 @@
             reg = <2>;
             status = "okay";
             compatible = "briansomnibus,rv64-core", "riscv";
-            riscv,isa = "rv64ima_zicsr_zifencei_xomnibus";
+            riscv,isa = "rv64imafd_zicsr_zifencei_xomnibus";
             briansomnibus,role = "macos-xnu-hart";
             cpu2_intc: interrupt-controller {
                 #interrupt-cells = <1>;
@@ -63,7 +63,7 @@
             reg = <3>;
             status = "okay";
             compatible = "briansomnibus,rv64-core", "riscv";
-            riscv,isa = "rv64ima_zicsr_zifencei_xomnibus";
+            riscv,isa = "rv64imafd_zicsr_zifencei_xomnibus";
             briansomnibus,role = "jit-igdc-worker-hart";
             cpu3_intc: interrupt-controller {
                 #interrupt-cells = <1>;

@@ -19,12 +19,12 @@ for i in range(32):
     out.append(f'    __asm__ volatile("vsetvli t0, x0, e64, m1, tu, mu\\n vle64.v v{i}, (%0)" :: "r"(mem + {i * 7}) : "t0");')
 VV = 'vadd vsub vminu vmin vmaxu vmax vand vor vxor vsll vsrl vsra vmseq vmslt vmul vmsne vmsltu vmsleu vmsle'.split()
 VX = VV + 'vrsub vslideup vslidedown vmsgtu vmsgt'.split()
-VI = 'vadd vand vor vxor vsll vsrl vsra vmseq vrsub vslideup vslidedown vmsne vmsleu vmsle vmsgtu vmsgt'.split()
+VI = 'vadd vand vor vxor vsll vsrl vsra vmseq vrsub vslideup vslidedown vmsne vmsleu vmsle vmsgtu vmsgt'.split() + ['vsll', 'vsrl', 'vsra'] * 3      # amounts 16-31 only matter at e64
 for k in range(N):
     sew = r.choice([8, 16, 32, 64]); vlmax = 512 // sew
     vl = r.choice([vlmax, vlmax, r.randint(0, vlmax), r.randint(0, vlmax)])
     d, a, b = (r.randrange(32) for _ in range(3))
-    kind = r.randrange(14)
+    kind = r.choice(list(range(14)) + [6, 6])
     c = f'vsetvli t0, %0, e{sew}, m1, tu, mu\\n '
     if kind <= 3: c += f'{r.choice(VV)}.vv v{d}, v{a}, v{b}'
     elif kind <= 5:
@@ -34,7 +34,7 @@ for k in range(N):
     elif kind == 6:
         op = r.choice(VI)
         if op == 'vslideup' and d == a: a = (a + 1) % 32
-        imm = r.randint(0, 7 if sew == 8 else 15) if op in ('vsll', 'vsrl', 'vsra', 'vslideup', 'vslidedown') else r.randint(-16, 15)
+        imm = r.randint(0, 31) if op in ('vsll', 'vsrl', 'vsra', 'vslideup', 'vslidedown') else r.randint(-16, 15)
         c += f'{op}.vi v{d}, v{a}, {imm}'
     elif kind == 7: c += r.choice([f'vmv.v.v v{d}, v{a}', f'vmv.v.x v{d}, %1', f'vmv.v.i v{d}, {r.randint(-16, 15)}', f'vmv.s.x v{d}, %1'])
     elif kind == 8:

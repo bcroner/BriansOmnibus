@@ -13,7 +13,7 @@ flowchart LR
     end
     subgraph SoC["omnibus_soc.sv"]
         subgraph CL["omnibus_quad_cluster.sv: 4 harts, coherent L1s"]
-            CPU["omnibus_rv64_cpu.sv<br/>RV64IMA + integer vectors<br/>+ X-Omnibus flags + TSO"]
+            CPU["omnibus_rv64_cpu.sv<br/>RV64IMAFD + vectors<br/>+ X-Omnibus flags + TSO"]
         end
         DEV["UART, timers, SMC trap unit,<br/>BriansBonerCores accelerator"]
     end
@@ -27,8 +27,9 @@ flowchart LR
 What works, checked by CI on every push:
 
 - **Real programs, end to end.** 50 C functions are compiled into a Windows x86-64 DLL (MinGW GCC) and a macOS ARM64 dylib (Clang), translated, and run. Every result and every byte of memory matches the same source compiled natively. This is repeated at `-O0` to `-O3` and `-Os`, and for x86 with SSE4.1 and AVX2.
-- **On the processor itself.** The integer and vector functions (43 of the 50) also run on the SoC RTL in simulation, with the same results. The other 7 use floating point, which this core does not have.
-- **The core** passes the official riscv-tests for RV64I, M and A and the machine-mode tests that apply, with fixed and random memory delays. Random vector programs give the same register file on the RTL and on QEMU.
+- **On the processor itself.** All 50 also run on the SoC RTL in simulation, with the same results.
+- **The core** passes the official riscv-tests for RV64I, M, A, F and D and the machine-mode tests that apply, with fixed and random memory delays.
+- **Floating point is IEEE 754**, single and double, scalar and vector, with all rounding modes, subnormals and exception flags. Random programs covering every operation give the same results and flags on the RTL and on QEMU, as do random integer vector programs.
 - **Total store order is real.** In a two-hart litmus test, stores are seen out of order with `CSR 0x7C0 = 0` and never with `CSR 0x7C0 = 1`.
 - **Self-modifying code** traps before the store happens, so a translation can be dropped in time.
 - **One firmware image** boots all four harts on QEMU's `virt` machine and on the RTL.
@@ -37,17 +38,19 @@ What the hardware buys: cycles spent in translated code on the RTL, 37 integer f
 
 | Guest | X-Omnibus | Portable RV64 | Saved |
 | :--- | ---: | ---: | ---: |
-| x86-64 | 251,914 | 331,271 (340,877 with the fences x86 ordering needs) | 24% (26%) |
-| ARM64 | 323,002 | 425,238 | 24% |
+| x86-64 | 251,643 | 331,799 (340,808 with the fences x86 ordering needs) | 24% (26%) |
+| ARM64 | 322,872 | 425,064 | 24% |
 
 Both columns merge compare-and-branch pairs. Without that (`--no-fuse`) the x86 saving is 41%. These are small functions on a simple core with a 2-cycle memory model; they show the effect of the instructions, not the speed of a product.
 
 ### What it does not do
 
 - **It does not run Windows or macOS on the RISC-V core.** `omnibus_lift` translates user-level code from one image. Imported functions, system calls, exceptions and threads are not provided. An operating system needs a complete emulated PC, which `omnibusd` starts with QEMU.
-- The core is machine-mode only: no S-mode, page tables, hypervisor extension, FPU or compressed instructions, so it does not boot Linux. [BriansRISCV](https://github.com/bcroner/BriansRISCV) does.
+- The core is machine-mode only: no S-mode, page tables, hypervisor extension or compressed instructions, so it does not boot Linux. [BriansRISCV](https://github.com/bcroner/BriansRISCV) does.
 - The translator covers the instructions compilers commonly emit, not all of x86 or ARM. Anything else is reported by address and stops the build (see below). Jump tables are not followed: the translator points out such jumps, and one that leaves the translated code stops at `EBREAK`. Compile with `-fno-jump-tables` to avoid them.
 - x86's AF flag, x87, MMX, AVX-512, segment registers and 8/16-bit locked operations are not supported; on ARM, V12-V15 are not. Floating-point NaN sign bits can differ from real hardware.
+- Vector support is the subset the translator emits (LMUL = 1, no masked operations, no half precision, no widening floating point), not the whole V extension.
+- The FPU computes everything except divide and square root in one long combinational step. That is fine for simulation, but a real chip would have to pipeline it, so floating-point cycle counts here are optimistic.
 - Nothing has been taped out. CI runs Yosys on four blocks only; the whole core has not been through synthesis or place and route.
 - No DRM/KMS display output: the surface switcher keeps track of which guest is in front and hands the buffer to a sink you attach.
 
@@ -145,6 +148,10 @@ A store to a watched page traps with `mcause` 24 and the guest address in `mtval
 | `hypervisor/` | Firmware, KVM and io_uring code, guest launcher, snapshots, surface switching |
 | `tools/` | End-to-end test scripts |
 | `docs/` | Design notes, including plans that are not built |
+
+## Credits
+
+The FPU (`hardware/core/omnibus_fpu.sv`) comes from [BriansRISCV](https://github.com/bcroner/BriansRISCV).
 
 ## License
 

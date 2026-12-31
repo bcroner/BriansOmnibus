@@ -42,6 +42,10 @@ run rv64ui $M $(all rv64ui)
 run rv64um $M $(all rv64um)
 # shellcheck disable=SC2046
 run rv64ua $M $(all rv64ua)
+# shellcheck disable=SC2046
+run rv64uf rv64imafd_zicsr_zifencei $(all rv64uf)
+# shellcheck disable=SC2046
+run rv64ud rv64imafd_zicsr_zifencei $(all rv64ud)
 # Machine-mode tests that do not need S/U mode, PMP, triggers or compressed code.
 run rv64mi $M mcsr ma_addr sbreak scall ld-misaligned lw-misaligned lh-misaligned sd-misaligned sw-misaligned sh-misaligned
 echo "riscv-tests: $pass passed, $fail failed ${failed[*]:-}"

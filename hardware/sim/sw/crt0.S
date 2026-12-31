@@ -7,7 +7,7 @@ _start:
     sub     sp, sp, t0
     la      t0, trap_entry
     csrw    mtvec, t0
-    li      t0, 0x600                     # mstatus.VS on (QEMU requires it)
+    li      t0, 0x6600                    # mstatus.FS and VS on
     csrs    mstatus, t0
     bnez    a0, 1f
     la      t0, _bss_start                # hart 0 clears .bss, then releases the others
