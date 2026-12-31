@@ -433,12 +433,14 @@ module omnibus_fpu #(
     end
     always_ff @(posedge clk) if (v4) begin
         logic [256:0] A;
+        logic [257:0] dif;
         A = {1'b0, A4, 128'd0};
         ea5 <= ea4; byp5 <= byp4 || int4; d5 <= d4; tag5 <= tag4; rm5 <= rm4; e5 <= e4;
         res5 <= int4 ? ires : res4; fl5 <= int4 ? ifl : fl4;
-        if (sa4 == sb4)   begin S5 <= A + B4; s5 <= sa4; end
-        else if (A >= B4) begin S5 <= A - B4; s5 <= sa4; end
-        else              begin S5 <= B4 - A; s5 <= sb4; end
+        dif = {1'b0, A} - {1'b0, B4};                          // its borrow says which is larger
+        if (sa4 == sb4)     begin S5 <= A + B4;     s5 <= sa4; end
+        else if (!dif[257]) begin S5 <= dif[256:0]; s5 <= sa4; end
+        else                begin S5 <= B4 - A;     s5 <= sb4; end
     end
 
     // ================================================================ E5: normalize

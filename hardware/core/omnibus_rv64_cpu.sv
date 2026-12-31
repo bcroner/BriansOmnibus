@@ -13,7 +13,8 @@
 //   * A store to a page marked "translated code" traps before it is performed:
 //     mcause 24 (designated for custom use), mtval = guest address. The page watch looks at the
 //     address after Sv39, so it also works underneath an operating system.
-//   * The L1 caches are indexed by the page offset and tagged with physical addresses.
+//   * The L1 caches are indexed by the page offset and tagged with physical addresses. Fetch and
+//     data each have a micro-TLB that holds pages which have passed every check.
 module omnibus_rv64_cpu #(
     parameter logic [63:0] HART_ID  = 64'd0,
     parameter logic [63:0] RESET_PC = 64'h0000_0000_8000_0000
@@ -85,7 +86,7 @@ module omnibus_rv64_cpu #(
     // ------------------------------------------------------------------ L1 caches
     // 4 KB each, direct mapped, 32-byte lines, D side write-through without write-allocate.
     logic [255:0] ic_data [0:127], dc_data [0:127];
-    logic [51:0]  ic_tag  [0:127], dc_tag  [0:127];
+    logic [19:0]  ic_tag  [0:127], dc_tag  [0:127];         // RAM ends at 4 GB
     logic [127:0] ic_v, dc_v;
 
     // ------------------------------------------------------------------ pipeline registers
@@ -125,71 +126,101 @@ module omnibus_rv64_cpu #(
     logic [1:0]  priv, dpriv, ms_mpp;
     logic        ms_mprv, ms_sum, ms_mxr, satp_on, vm_flush;
     logic [43:0] satp_ppn;
-    logic        i_ok, i_xfault, i_xaccess, dx_en, dx_ok, dx_fault, dx_access, dx_write;
-    logic [63:0] fva, fpa, dx_va, dx_pa;
-    logic        w_req, w_ack;
-    logic [63:0] w_addr, w_pte;
+    logic        w_req, w_ack, pmp_i, pmp_d, pmp_w, pmp_hit, ut_clear;
+    logic [63:0] w_addr, w_pte, pmp_rd;
     assign dpriv = ms_mprv ? ms_mpp : priv;
+
+    // fetch: iu_*, data: du_*; ix_/iw_/ip_ and dx_/dw_/dp_ are the slow path behind each
+    logic        iu_hit, iu_io, iu_fault, ix_req, ix_write, ix_ok, ix_fault, ix_access;
+    logic        du_need, du_hit, du_io, du_fault, dx_req, dx_write, dx_ok, dx_fault, dx_access, dw_hit, dw_trap;
+    logic [1:0]  iu_kind, du_kind;
+    logic [19:0] iu_page, iu_fpage, ip_page, du_page, du_fpage, dp_page;
+    logic [51:0] ix_page, iw_page, dx_page, dw_page;
+    logic [63:0] ix_pa, dx_pa, dw_pa, fpc, va_now;
+    logic        m_iswr, du_ram_only, du_misaligned;
+    omnibus_utlb u_iutlb (
+        .clk(clk), .rst_n(rst_n), .clear(ut_clear), .kill(flush_all || redirect), .need(1'b1), .page(fpc[63:12]),
+        .mode({priv, 3'b000}), .write(1'b0), .ram_only(1'b1), .misaligned(1'b0), .hit(iu_hit), .io(iu_io), .pa_page(iu_page),
+        .fault(iu_fault), .kind(iu_kind), .fault_page(iu_fpage),
+        .x_req(ix_req), .x_page(ix_page), .x_write(ix_write), .x_ok(ix_ok), .x_fault(ix_fault), .x_access(ix_access), .x_pa_page(ix_pa[63:12]),
+        .w_page(iw_page), .w_hit(1'b0), .w_trap(1'b0), .w_pa_page(iw_page), .p_page(ip_page), .p_ok(pmp_i)
+    );
+    omnibus_utlb u_dutlb (
+        .clk(clk), .rst_n(rst_n), .clear(ut_clear), .kill(trap || m_ready), .need(du_need), .page(va_now[63:12]),
+        .mode({dpriv, ms_sum, ms_mxr, 1'b0}), .write(m_iswr), .ram_only(du_ram_only), .misaligned(du_misaligned),
+        .hit(du_hit), .io(du_io), .pa_page(du_page), .fault(du_fault), .kind(du_kind), .fault_page(du_fpage),
+        .x_req(dx_req), .x_page(dx_page), .x_write(dx_write), .x_ok(dx_ok), .x_fault(dx_fault), .x_access(dx_access), .x_pa_page(dx_pa[63:12]),
+        .w_page(dw_page), .w_hit(dw_hit), .w_trap(dw_trap), .w_pa_page(dw_pa[63:12]), .p_page(dp_page), .p_ok(pmp_d)
+    );
     omnibus_sv39 u_sv39 (
         .clk(clk), .rst_n(rst_n), .flush(vm_flush), .root_ppn(satp_ppn),
-        .i_en(satp_on && priv != PRV_M), .i_va(fva), .i_user(priv == PRV_U), .i_clear(flush_all || redirect),
-        .i_ok(i_ok), .i_fault(i_xfault), .i_access(i_xaccess), .i_pa(fpa),
-        .d_en(dx_en), .d_va(dx_va), .d_write(dx_write), .d_user(dpriv == PRV_U), .d_sum(ms_sum), .d_mxr(ms_mxr),
-        .d_clear(trap || m_ready), .d_ok(dx_ok), .d_fault(dx_fault), .d_access(dx_access), .d_pa(dx_pa),
+        .i_en(ix_req && satp_on && priv != PRV_M), .i_va({ix_page, 12'd0}), .i_user(priv == PRV_U), .i_clear(flush_all || redirect),
+        .i_ok(ix_ok), .i_fault(ix_fault), .i_access(ix_access), .i_pa(ix_pa),
+        .d_en(dx_req && satp_on && dpriv != PRV_M), .d_va({dx_page, 12'd0}), .d_write(dx_write), .d_user(dpriv == PRV_U),
+        .d_sum(ms_sum), .d_mxr(ms_mxr), .d_clear(trap || m_ready),
+        .d_ok(dx_ok), .d_fault(dx_fault), .d_access(dx_access), .d_pa(dx_pa),
         .w_req(w_req), .w_addr(w_addr), .w_allow(pmp_w), .w_ack(w_ack), .w_pte(w_pte)
     );
-    logic        pmp_i, pmp_d, pmp_w, pmp_hit, pmp_settling;
-    logic [63:0] pmp_rd;
+    logic [63:0] smc_gpa_unused;
+    omnibus_mmu u_mmu (
+        .clk(clk), .rst_n(rst_n), .tlb_we(tlb_we), .tlb_slot(tlb_slot),
+        .cfg_gva_vpn(cfg_gva_vpn), .cfg_hpa_ppn(cfg_hpa_ppn), .cfg_is_jit_code(cfg_is_jit_code), .cfg_valid(cfg_valid),
+        .mem_req_valid(1'b1), .mem_is_write(dx_write), .guest_vaddr({dw_page, 12'd0}), .tlb_hit(dw_hit), .host_paddr(dw_pa),
+        .smc_trap_valid(dw_trap), .smc_trap_gpa(smc_gpa_unused)
+    );
     omnibus_pmp u_pmp (
         .clk(clk), .rst_n(rst_n), .csr_we(csr_we), .csr_addr(csr_a), .csr_wdata(csr_wd), .csr_rdata(pmp_rd), .csr_hit(pmp_hit),
-        .settling(pmp_settling), .i_page(fpa[31:12]), .i_priv(priv), .i_ok(pmp_i),
-        .d_page(pa_now[31:12]), .d_priv(dpriv), .d_write(dx_write), .d_ok(pmp_d), .w_page(w_addr[31:12]), .w_ok(pmp_w)
+        .i_page(ip_page), .i_priv(priv), .i_ok(pmp_i),
+        .d_page(dp_page), .d_priv(dpriv), .d_write(dx_write), .d_ok(pmp_d), .w_page(w_addr[31:12]), .w_ok(pmp_w)
     );
+    assign ut_clear = vm_flush || tlb_we || (csr_we && pmp_hit);
 
     // ------------------------------------------------------------------ IF
     // Instructions are 16 or 32 bits on a 16-bit boundary. A 32-bit one that crosses a cache line,
-    // and so perhaps a page, is fetched in two halves.
+    // and so perhaps a page, is fetched in two halves: pc is where it starts, fpc what is fetched.
     logic         if_hit, if_go, if_fault, if_split, if_c, half_v;
     logic [15:0]  half_lo, if_par;
     logic [31:0]  if_inst, if_raw, if_exp;
     logic [255:0] if_line;
-    assign fva      = half_v ? pc + 64'd2 : pc;
-    assign if_line  = ic_data[fva[11:5]];
-    assign if_hit   = i_ok && !pmp_settling && ic_v[fva[11:5]] && (ic_tag[fva[11:5]] == fpa[63:12]);
-    assign if_fault = !pmp_settling && (i_xfault || (i_ok && !(is_ram(fpa) && pmp_i)));
-    assign if_par   = if_line[{fva[4:1], 4'd0} +: 16];
+    logic [63:0]  fpc_next;
+    assign if_line  = ic_data[fpc[11:5]];
+    assign fpc_next = fpc + ((half_v || if_c || if_split) ? 64'd2 : 64'd4);
+    assign if_hit   = iu_hit && ic_v[fpc[11:5]] && (ic_tag[fpc[11:5]] == iu_page);
+    assign if_fault = iu_fault;
+    assign if_par   = if_line[{fpc[4:1], 4'd0} +: 16];
     assign if_c     = !half_v && (if_par[1:0] != 2'b11);
-    assign if_split = !half_v && !if_c && (fva[4:1] == 4'hF);
+    assign if_split = !half_v && !if_c && (fpc[4:1] == 4'hF);
     assign if_go    = if_hit && !if_split;
     omnibus_rvc u_rvc (.c16(if_par), .inst(if_exp));
     always_comb begin
         if (half_v)    if_raw = {if_par, half_lo};
         else if (if_c) if_raw = {16'd0, if_par};
-        else           if_raw = {if_line[{fva[4:1] + 4'd1, 4'd0} +: 16], if_par};
+        else           if_raw = {if_line[{fpc[4:1] + 4'd1, 4'd0} +: 16], if_par};
         if_inst = if_c ? if_exp : if_raw;
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            pc <= RESET_PC; d_valid <= 1'b0; d_fault <= 1'b0; d_access <= 1'b0; d_pc <= 64'd0; d_inst <= NOP;
+            pc <= RESET_PC; fpc <= RESET_PC; d_valid <= 1'b0; d_fault <= 1'b0; d_access <= 1'b0; d_pc <= 64'd0; d_inst <= NOP;
             d_raw <= NOP; d_rvc <= 1'b0; d_ftval <= 64'd0; half_v <= 1'b0; half_lo <= 16'd0;
         end else if (flush_all) begin
-            pc <= flush_pc; d_valid <= 1'b0; half_v <= 1'b0;
+            pc <= flush_pc; fpc <= flush_pc; d_valid <= 1'b0; half_v <= 1'b0;
         end else if (redirect) begin
-            pc <= redirect_pc; d_valid <= 1'b0; half_v <= 1'b0;
+            pc <= redirect_pc; fpc <= redirect_pc; d_valid <= 1'b0; half_v <= 1'b0;
         end else if (d_ready) begin
             d_valid  <= if_go || if_fault;
             d_fault  <= if_fault;
-            d_access <= !i_xfault || i_xaccess;
-            d_ftval  <= fva;
+            d_access <= (iu_kind != 2'd0);
+            d_ftval  <= fpc;
             d_pc     <= pc;
             d_inst   <= if_fault ? NOP : if_inst;
             d_raw    <= if_raw;
             d_rvc    <= if_c;
             if (if_hit && !if_fault) begin
                 half_v <= if_split;
+                fpc    <= fpc_next;
                 if (if_split) half_lo <= if_par;
-                else          pc <= pc + (if_c ? 64'd2 : 64'd4);
+                else          pc <= fpc_next;
             end
         end
     end
@@ -343,9 +374,9 @@ module omnibus_rv64_cpu #(
 
     // ------------------------------------------------------------------ MEM: address path
     logic [2:0]  f3;
-    logic [63:0] ea, va_now, pa_now;
+    logic [63:0] ea, pa_now;
     logic [3:0]  nbytes;
-    logic        half, crosses, tlb_hit, watch_hit;
+    logic        half, crosses;
     logic [1:0]  beat;
     logic        is_vmem, is_acc, st_span;
     logic [6:0]  vbytes;
@@ -359,26 +390,15 @@ module omnibus_rv64_cpu #(
         else         va_now = {ea[63:3], 3'd0} + (half ? 64'd8 : 64'd0);
     end
 
-    logic [63:0] mmu_pa, smc_gpa_unused;
-    logic        smc_raw;
-    omnibus_mmu u_mmu (
-        .clk(clk), .rst_n(rst_n), .tlb_we(tlb_we), .tlb_slot(tlb_slot),
-        .cfg_gva_vpn(cfg_gva_vpn), .cfg_hpa_ppn(cfg_hpa_ppn),
-        .cfg_is_jit_code(cfg_is_jit_code), .cfg_valid(cfg_valid),
-        .mem_req_valid(1'b1),
-        .mem_is_write(dx_write),
-        .guest_vaddr(dx_pa), .tlb_hit(tlb_hit), .host_paddr(mmu_pa),
-        .smc_trap_valid(smc_raw), .smc_trap_gpa(smc_gpa_unused)
-    );
-    assign dx_write  = (m_cls == C_STORE || m_cls == C_VSTORE || (m_cls == C_AMO && m_inst[31:27] != 5'b00010));
-    assign dx_en     = satp_on && (dpriv != PRV_M) && m_valid && !m_exc && is_acc;
-    assign dx_va     = va_now;
-    assign pa_now    = tlb_hit ? mmu_pa : dx_pa;                     // meaningful once dx_ok
+    assign m_iswr    = (m_cls == C_STORE || m_cls == C_VSTORE || (m_cls == C_AMO && m_inst[31:27] != 5'b00010));
     assign is_acc    = (m_cls == C_LOAD) || (m_cls == C_STORE) || (m_cls == C_AMO) || (is_vmem && vl != 7'd0);
+    assign du_need   = m_valid && !m_exc && is_acc;
+    assign du_ram_only   = (m_cls == C_AMO) || is_vmem;
+    assign du_misaligned = ((ea[2:0] & 3'(nbytes - 4'd1)) != 3'd0);
+    assign pa_now    = {32'd0, du_page, va_now[11:0]};               // meaningful once du_hit
     // Both halves of a store must be known good before the first is let go, so a misaligned store
     // that spans two translated pages goes to the firmware, which emulates it.
-    assign st_span   = dx_en && (m_cls == C_STORE) && ({1'b0, ea[11:0]} + {9'd0, nbytes} > 13'd4096);
-    assign watch_hit = smc_raw;
+    assign st_span   = satp_on && (dpriv != PRV_M) && (m_cls == C_STORE) && ({1'b0, ea[11:0]} + {9'd0, nbytes} > 13'd4096);
 
     // ------------------------------------------------------------------ store buffer (entry 0 = oldest)
     logic [3:0]   sb_v;
@@ -450,7 +470,7 @@ module omnibus_rv64_cpu #(
     logic [15:0]  need_wide;
     logic [127:0] ld_pair;
     logic [63:0]  ld_shift, ld_val;
-    assign dc_hit = dc_v[pa_now[11:5]] && (dc_tag[pa_now[11:5]] == pa_now[63:12]);
+    assign dc_hit = dc_v[pa_now[11:5]] && (dc_tag[pa_now[11:5]] == pa_now[31:12]);
     always_comb begin
         ld_dword  = dc_data[pa_now[11:5]][{pa_now[4:3], 6'd0} +: 64];
         ld_fwd    = 8'd0;
@@ -481,7 +501,7 @@ module omnibus_rv64_cpu #(
     logic [6:0]   vl;
     logic [1:0]   vsew;
     logic         vill, vta, vma;
-    logic         v_alu_we, v_ld_we;
+    logic         v_start, v_done, v_ld_we;
     logic [63:0]  v_strb, v_scalar;
     logic [511:0] v_ldata, v_sdata;
     logic [1:0]   veew;
@@ -518,7 +538,7 @@ module omnibus_rv64_cpu #(
     logic [511:0] vs1_data, vs2_data, vfp_wdata, vfp_wmask;
     logic         vfp_we;
     omnibus_vector_unit u_vec (
-        .clk(clk), .rst_n(rst_n), .alu_we(v_alu_we), .inst(m_inst), .rs1v(v_scalar_in), .sew(vsew), .vl(vl),
+        .clk(clk), .rst_n(rst_n), .alu_start(v_start), .alu_done(v_done), .inst(m_inst), .rs1_in(v_scalar_in), .sew(vsew), .vl(vl),
         .scalar_out(v_scalar), .ld_we(v_ld_we), .ld_strb(v_strb), .ld_data(v_ldata), .st_data(v_sdata),
         .vs1_data(vs1_data), .vs2_data(vs2_data), .fp_we(vfp_we), .fp_wdata(vfp_wdata), .fp_wmask(vfp_wmask),
         .guest_isa(guest_isa), .guest_vreg_idx(guest_vreg_idx), .guest_vreg_we(guest_vreg_we),
@@ -780,7 +800,8 @@ module omnibus_rv64_cpu #(
     logic [2:0]  d_kind;
     logic        irq_any, take_irq, trap, exc_now, is_mret, is_sret, is_sfence, to_s, dx_stall;
     logic [63:0] irq_pend, trap_cause, trap_tval, late_val, dx_cause;
-    assign dx_cause = dx_access ? (dx_write ? 64'd7 : 64'd5) : (dx_write ? 64'd15 : 64'd13);
+    assign dx_cause = (du_kind == 2'd0) ? (m_iswr ? 64'd15 : 64'd13) : (du_kind == 2'd1) ? (m_iswr ? 64'd7 : 64'd5) :
+                      (du_kind == 2'd2) ? 64'd24 : (m_iswr ? 64'd6 : 64'd4);
     // Interrupts for M mode come before those delegated to S mode.
     always_comb begin
         irq_pend = 64'd0;
@@ -793,7 +814,7 @@ module omnibus_rv64_cpu #(
     assign is_mret   = (m_inst == 32'h3020_0073);
     assign is_sret   = (m_inst == 32'h1020_0073);
     assign is_sfence = (m_inst[31:25] == 7'b0001001) && (f3 == 3'b000);
-    assign dx_stall  = dx_en && !dx_ok;                          // walking, or about to fault
+    assign dx_stall  = du_need && !du_hit;                       // on the slow path, or about to fault
     assign to_s      = (priv != PRV_M) && (trap_cause[63] ? mideleg[trap_cause[5:0]] : medeleg[trap_cause[5:0]]);
 
     // Debug triggers. In M and S mode they fire only with interrupts on, so that one inside the
@@ -803,7 +824,7 @@ module omnibus_rv64_cpu #(
         for (int k = 0; k < 2; k = k + 1)
             if ((priv == PRV_M && tcfg[k][5] && mie_g) || (priv == PRV_S && tcfg[k][4] && (sie_g || !medeleg[3])) || (priv == PRV_U && tcfg[k][3])) begin
                 if (tcfg[k][2] && m_pc == tdata2[k]) trig_x = 1'b1;
-                if (is_acc && ea == tdata2[k] && ((tcfg[k][1] && dx_write) || (tcfg[k][0] && !dx_write) || (tcfg[k][0] && m_cls == C_AMO))) trig_d = 1'b1;
+                if (is_acc && ea == tdata2[k] && ((tcfg[k][1] && m_iswr) || (tcfg[k][0] && !m_iswr) || (tcfg[k][0] && m_cls == C_AMO))) trig_d = 1'b1;
             end
     end
 
@@ -817,34 +838,17 @@ module omnibus_rv64_cpu #(
                 C_LOAD, C_STORE: begin
                     if (m_fpmem && ms_fs == 2'b00) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_raw}; end
                     else if (st_span) begin exc_now = 1'b1; trap_cause = 64'd6; trap_tval = ea; end
-                    else if (dx_stall) begin exc_now = dx_fault; trap_cause = dx_cause; trap_tval = half ? va_now : ea; end
-                    else if (watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; trap_tval = half ? va_now : ea; end
-                    else if (!pmp_d) begin exc_now = 1'b1; trap_cause = (m_cls == C_STORE) ? 64'd7 : 64'd5; trap_tval = half ? va_now : ea; end
-                    else if (!is_ram(pa_now)) begin
-                        trap_tval = ea;
-                        if (pa_now[63:31] != 33'd0) begin exc_now = 1'b1; trap_cause = (m_cls == C_STORE) ? 64'd7 : 64'd5; end
-                        else if ((ea[2:0] & 3'(nbytes - 4'd1)) != 3'd0) begin
-                            exc_now = 1'b1; trap_cause = (m_cls == C_STORE) ? 64'd6 : 64'd4;
-                        end
-                    end
+                    else begin exc_now = du_fault; trap_cause = dx_cause; trap_tval = half ? va_now : ea; end
                 end
                 C_AMO: begin
                     trap_tval = ea;
                     if ((ea[2:0] & 3'(nbytes - 4'd1)) != 3'd0) begin
                         exc_now = 1'b1; trap_cause = (m_inst[31:27] == 5'b00010) ? 64'd4 : 64'd6;
-                    end else if (dx_stall) begin exc_now = dx_fault; trap_cause = dx_cause; end
-                    else if (watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; end
-                    else if (!is_ram(pa_now) || !pmp_d) begin
-                        exc_now = 1'b1; trap_cause = (m_inst[31:27] == 5'b00010) ? 64'd5 : 64'd7;
-                    end
+                    end else begin exc_now = du_fault; trap_cause = dx_cause; end
                 end
                 C_VLOAD, C_VSTORE: begin
                     if (vill || vbytes_full > 10'd64 || ms_vs == 2'b00) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_raw}; end
-                    else if (dx_stall) begin exc_now = dx_fault; trap_cause = dx_cause; trap_tval = (beat == 2'd0) ? ea : va_now; end
-                    else if (vl != 7'd0 && watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; trap_tval = (beat == 2'd0) ? ea : va_now; end
-                    else if (vl != 7'd0 && !(is_ram(pa_now) && pmp_d)) begin
-                        exc_now = 1'b1; trap_cause = (m_cls == C_VSTORE) ? 64'd7 : 64'd5; trap_tval = ea;
-                    end
+                    else begin exc_now = du_fault; trap_cause = dx_cause; trap_tval = (beat == 2'd0) ? ea : va_now; end
                 end
                 C_VSET: if (ms_vs == 2'b00) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_raw}; end
                 C_FP: if (ms_fs == 2'b00 || fp_rm_bad) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_raw}; end
@@ -884,7 +888,7 @@ module omnibus_rv64_cpu #(
 
     always_comb begin
         m_done = 1'b1; d_req = 1'b0; d_kind = K_LINE; sb_push = 1'b0;
-        v_alu_we = 1'b0; v_ld_we = 1'b0; late_val = m_res;
+        v_start = 1'b0; v_ld_we = 1'b0; late_val = m_res;
         fpu_start = 1'b0; vfp_we = 1'b0; fpr_we = 1'b0; fpr_wdata = ld_val;
         if (m_valid && !trap && (fp_wait || dx_stall)) m_done = 1'b0;
         else if (m_valid && !trap) begin
@@ -938,8 +942,9 @@ module omnibus_rv64_cpu #(
                 end
                 C_VALU: begin
                     late_val = v_scalar;
-                    v_alu_we = !(!f3[2] && f3[1:0] != 2'b00 && f3[1:0] != 2'b11 && m_inst[31:26] == 6'b010000);
-                    fpr_we    = (f3 == 3'b001);                                            // vfmv.f.s
+                    v_start   = 1'b1;
+                    m_done    = v_done;
+                    fpr_we    = v_done && (f3 == 3'b001);                                            // vfmv.f.s
                     fpr_wdata = (vsew == 2'd3) ? v_scalar : {32'hFFFF_FFFF, v_scalar[31:0]};
                 end
                 C_SYS: begin
@@ -974,7 +979,7 @@ module omnibus_rv64_cpu #(
     end
     // Retiring MRET / FENCE.I flushes younger work but must itself leave MEM.
     assign smc_trap_valid = trap && !take_irq && (trap_cause == 64'd24);
-    assign smc_trap_gpa   = dx_en ? dx_pa : trap_tval;
+    assign smc_trap_gpa   = {32'd0, du_fpage, trap_tval[11:0]};
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -986,7 +991,7 @@ module omnibus_rv64_cpu #(
                 half <= 1'b1; ld_lo <= ld_dword; started <= 1'b1;
             end
             if (m_cls == C_STORE && sb_push && crosses && !half) begin half <= 1'b1; started <= 1'b1; end
-            if (fpu_issue) started <= 1'b1;
+            if (fpu_issue || v_start) started <= 1'b1;
             if (is_vmem && d_ack) begin beat <= beat + 2'd1; started <= 1'b1; end
         end
     end
@@ -1057,7 +1062,7 @@ module omnibus_rv64_cpu #(
             if (fpu_done || fpu_early) fflags <= fflags | (fpu_done ? fpu_flags : 5'd0) | (fpu_early ? fpu_eflags : 5'd0);
             if (fpu_issue) ms_fs <= 2'b11;
             if (fpr_we) ms_fs <= 2'b11;
-            if (vfp_we || v_alu_we || v_ld_we || (m_valid && m_done && !trap && m_cls == C_VSET)) ms_vs <= 2'b11;
+            if (vfp_we || v_done || v_ld_we || (m_valid && m_done && !trap && m_cls == C_VSET)) ms_vs <= 2'b11;
             if (m_valid && m_done && !trap && m_cls == C_VSET) begin
                 vl <= vs_new[6:0]; vill <= vs_bad;
                 vsew <= vs_bad ? 2'd0 : vs_type[4:3]; vta <= !vs_bad && vs_type[6]; vma <= !vs_bad && vs_type[7];
@@ -1093,7 +1098,7 @@ module omnibus_rv64_cpu #(
     typedef enum logic [2:0] { O_NONE, O_DATA, O_FETCH, O_STORE, O_WALK } owner_t;
     owner_t owner;
     logic i_req;
-    assign i_req   = i_ok && is_ram(fpa) && pmp_i && !pmp_settling && !if_hit;
+    assign i_req   = iu_hit && !if_hit;
     assign w_ack   = (owner == O_WALK) && bus_ack;
     assign w_pte   = bus_rdata[{w_addr[4:3], 6'd0} +: 64];
     assign d_pend  = (owner == O_DATA);
@@ -1122,7 +1127,7 @@ module omnibus_rv64_cpu #(
         end else if (w_req && is_ram(w_addr) && pmp_w && sb_empty && !sb_push) begin
             owner <= O_WALK; bus_req <= 1'b1; bus_kind <= K_LINE; bus_addr <= {w_addr[63:5], 5'd0};
         end else if (i_req && !flush_all && !redirect) begin
-            owner <= O_FETCH; bus_req <= 1'b1; bus_kind <= K_LINE; bus_addr <= {fpa[63:5], 5'd0};
+            owner <= O_FETCH; bus_req <= 1'b1; bus_kind <= K_LINE; bus_addr <= {32'd0, iu_page, fpc[11:5], 5'd0};
         end else if (sb_v[0] && !(sb_push && merge_ok && merge_idx == 2'd0)) begin
             owner <= O_STORE; bus_req <= 1'b1; bus_kind <= K_WRITE;
             bus_addr  <= {sb_addr[0][60:2], 5'd0};
@@ -1139,14 +1144,14 @@ module omnibus_rv64_cpu #(
             ic_v <= 128'd0; dc_v <= 128'd0;
         end else begin
             if (bus_ack && owner == O_FETCH) begin
-                ic_v[bus_addr[11:5]] <= 1'b1; ic_tag[bus_addr[11:5]] <= bus_addr[63:12]; ic_data[bus_addr[11:5]] <= bus_rdata;
+                ic_v[bus_addr[11:5]] <= 1'b1; ic_tag[bus_addr[11:5]] <= bus_addr[31:12]; ic_data[bus_addr[11:5]] <= bus_rdata;
             end
             if (d_ack && bus_kind == K_LINE && m_cls == C_LOAD) begin
-                dc_v[bus_addr[11:5]] <= 1'b1; dc_tag[bus_addr[11:5]] <= bus_addr[63:12]; dc_data[bus_addr[11:5]] <= bus_rdata;
+                dc_v[bus_addr[11:5]] <= 1'b1; dc_tag[bus_addr[11:5]] <= bus_addr[31:12]; dc_data[bus_addr[11:5]] <= bus_rdata;
             end
             if (own_write) begin
-                if (ic_tag[bus_addr[11:5]] == bus_addr[63:12]) ic_v[bus_addr[11:5]] <= 1'b0;
-                if (dc_tag[bus_addr[11:5]] == bus_addr[63:12]) begin
+                if (ic_tag[bus_addr[11:5]] == bus_addr[31:12]) ic_v[bus_addr[11:5]] <= 1'b0;
+                if (dc_tag[bus_addr[11:5]] == bus_addr[31:12]) begin
                     if (owner == O_STORE) begin
                         for (int b = 0; b < 32; b = b + 1)
                             if (bus_wstrb[b]) dc_data[bus_addr[11:5]][b*8 +: 8] <= bus_wdata[b*8 +: 8];
@@ -1154,8 +1159,8 @@ module omnibus_rv64_cpu #(
                 end
             end
             if (snoop_valid) begin
-                if (ic_tag[snoop_addr[11:5]] == snoop_addr[63:12]) ic_v[snoop_addr[11:5]] <= 1'b0;
-                if (dc_tag[snoop_addr[11:5]] == snoop_addr[63:12]) dc_v[snoop_addr[11:5]] <= 1'b0;
+                if (ic_tag[snoop_addr[11:5]] == snoop_addr[31:12]) ic_v[snoop_addr[11:5]] <= 1'b0;
+                if (dc_tag[snoop_addr[11:5]] == snoop_addr[31:12]) dc_v[snoop_addr[11:5]] <= 1'b0;
             end
         end
     end

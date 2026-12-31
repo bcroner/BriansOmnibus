@@ -1,8 +1,8 @@
 // Physical memory protection: 16 entries (OFF, TOR, NAPOT; lock bits) at 4 KB granularity.
 //   * With whole-page granularity every access lies in one page, so a check is one lookup of a
 //     page number. NA4 cannot be selected.
-//   * The ranges are decoded into registers one cycle after a CSR write; `settling` is high then,
-//     and the hart refetches after every write.
+//   * The ranges are decoded into registers one cycle after a CSR write. The hart refetches after
+//     every write, and its micro-TLBs ask again, which takes longer than that.
 //   * Physical addresses end at 4 GB on this SoC. Anything above faults before it gets here.
 // With no matching entry, M mode is allowed and S and U mode are not.
 module omnibus_pmp (
@@ -13,7 +13,6 @@ module omnibus_pmp (
     input  logic [63:0] csr_wdata,
     output logic [63:0] csr_rdata,
     output logic        csr_hit,           // csr_addr is one of ours
-    output logic        settling,
 
     input  logic [19:0] i_page,            // fetch
     input  logic [1:0]  i_priv,
@@ -48,10 +47,9 @@ module omnibus_pmp (
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            settling <= 1'b0; on <= 16'd0;
+            on <= 16'd0;
             for (int k = 0; k < 16; k = k + 1) begin cfg[k] <= 8'd0; addr[k] <= 54'd0; lo[k] <= 21'd0; hi[k] <= 21'd0; end
         end else begin
-            settling <= csr_we && csr_hit;
             if (csr_we && is_cfg)
                 for (int k = 0; k < 8; k = k + 1)
                     if (!cfg[{csr_addr[1], 3'(k)}][7]) begin

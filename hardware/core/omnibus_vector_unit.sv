@@ -6,13 +6,15 @@ module omnibus_vector_unit (
     input  logic         clk,
     input  logic         rst_n,
 
-    // vector ALU operation, committed when alu_we is high
-    input  logic         alu_we,
+    // vector ALU operation: hold alu_start until alu_done. Operands are latched, the result is
+    // computed, and it is written in the cycle alu_done is high.
+    input  logic         alu_start,
+    output logic         alu_done,
     input  logic [31:0]  inst,
-    input  logic [63:0]  rs1v,
+    input  logic [63:0]  rs1_in,
     input  logic [1:0]   sew,            // 0..3 = 8..64 bits
     input  logic [6:0]   vl,
-    output logic [63:0]  scalar_out,     // vmv.x.s
+    output logic [63:0]  scalar_out,     // vmv.x.s, valid with alu_done
 
     // load / store data
     input  logic         ld_we,
@@ -40,21 +42,35 @@ module omnibus_vector_unit (
     logic [511:0] vs2, vs1, vd, op1;
     assign f6      = inst[31:26];
     assign f3      = inst[14:12];
-    assign vs2     = vrf[inst[24:20]];
-    assign vs1     = vrf[inst[19:15]];
-    assign vd      = vrf[inst[11:7]];
-    assign st_data = vd;
-    assign vs1_data = vs1;
-    assign vs2_data = vs2;
+    assign st_data  = vrf[inst[11:7]];
+    assign vs1_data = vrf[inst[19:15]];
+    assign vs2_data = vrf[inst[24:20]];
+
+    // step 1: latch the operands; step 2: compute into alu_q and alu_m; step 3: write
+    logic [1:0]   step;
+    logic [63:0]  rs1v, vrf0_mask;
+    logic [511:0] wdata, wmask, alu_q, alu_m;
+    assign alu_done = alu_start && (step == 2'd2);
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) step <= 2'd0;
+        else        step <= (alu_start && !alu_done) ? step + 2'd1 : 2'd0;
+    end
+    always_ff @(posedge clk) begin
+        if (alu_start && step == 2'd0) begin
+            vs2 <= vs2_data; vs1 <= vs1_data; vd <= st_data; rs1v <= rs1_in; vrf0_mask <= vrf[0][63:0];
+        end
+        if (step == 2'd1) begin alu_q <= wdata; alu_m <= wmask; end
+    end
 
     logic [63:0] simm, sc;
-    logic        is_vv, is_mv_s_x, is_red, is_mask, is_mul, is_merge, is_ext;
+    logic        is_vv, is_mv_s_x, to_scalar, is_red, is_mask, is_mul, is_merge, is_ext;
     assign simm      = {{59{inst[19]}}, inst[19:15]};
     logic        is_shift;                                  // shift amounts are unsigned immediates
     assign is_shift  = (f6 == 6'b100101) || (f6 == 6'b101000) || (f6 == 6'b101001);
     assign sc        = (f3 != 3'b011) ? rs1v : is_shift ? {59'd0, inst[19:15]} : simm;
     assign is_vv     = (f3 == 3'b000) || (f3 == 3'b010);
     assign is_mv_s_x = (f3[2] && f3[1:0] != 2'b00) && (f6 == 6'b010000);     // vmv.s.x, vfmv.s.f
+    assign to_scalar = !f3[2] && (f3[1:0] == 2'b01 || f3[1:0] == 2'b10) && (f6 == 6'b010000);   // vmv.x.s, vfmv.f.s write no vector
     assign is_red    = (f3 == 3'b010) && (f6 == 6'b000000);
     assign is_mul    = (f3[1:0] == 2'b10) && (f6 == 6'b100101);
     assign is_mask   = (f3[1:0] != 2'b10) && (f6[5:3] == 3'b011);
@@ -150,17 +166,17 @@ module omnibus_vector_unit (
             if (N < 64) begin : g_pad
                 assign msk[s][63:N] = '0;
             end
+            logic [511:0] tree;
             always_comb begin
-                redsum[s] = {{(64-W+1){1'b0}}, vs1[W-2:0]};
-                redsum[s][W-1] = vs1[W-1];
-                for (int k = 0; k < N; k = k + 1)
-                    if (k < vl) redsum[s][W-1:0] = redsum[s][W-1:0] + vs2[k*W +: W];
+                // pairs, then pairs of pairs: log2(N) additions deep
+                tree = '0; redsum[s] = '0;
+                for (int k = 0; k < N; k = k + 1) if (k < vl) tree[k*W +: W] = vs2[k*W +: W];
+                for (int d = 1; d < N; d = d * 2)
+                    for (int k = 0; k < N; k = k + 2 * d) tree[k*W +: W] = tree[k*W +: W] + tree[(k + d)*W +: W];
+                redsum[s][W-1:0] = tree[W-1:0] + vs1[W-1:0];
             end
         end
     endgenerate
-
-    logic [63:0] vrf0_mask;
-    assign vrf0_mask = vrf[0][63:0];
 
     always_comb begin
         case (sew)
@@ -171,9 +187,7 @@ module omnibus_vector_unit (
         endcase
     end
 
-    // write port
-    logic [511:0] wdata;
-    logic [511:0] wmask;
+    // result of an ALU operation, and which bits of the destination it covers
     logic [6:0]   act_bytes;
     logic [63:0]  body, elt0;
     always_comb begin
@@ -187,13 +201,7 @@ module omnibus_vector_unit (
         endcase
         wmask = '0;
         wdata = res[sew];
-        if (fp_we) begin
-            wdata = fp_wdata;
-            wmask = fp_wmask;
-        end else if (ld_we) begin
-            wdata = ld_data;
-            for (int k = 0; k < 64; k = k + 1) wmask[k*8 +: 8] = {8{ld_strb[k]}};
-        end else if (is_mask) begin
+        if (is_mask) begin
             wdata = {448'd0, msk[sew]};
             for (int k = 0; k < 64; k = k + 1) wmask[k] = (k < vl);
         end else if (is_red || is_mv_s_x) begin
@@ -215,13 +223,20 @@ module omnibus_vector_unit (
         .rvv_byte_mask(g_strb), .rvv_vreg_rdata(vrf[g_addr])
     );
 
+    logic [511:0] port_d, port_m;
+    always_comb begin
+        port_d = alu_q; port_m = alu_m;
+        if (fp_we) begin port_d = fp_wdata; port_m = fp_wmask; end
+        else if (ld_we) begin
+            port_d = ld_data;
+            for (int k = 0; k < 64; k = k + 1) port_m[k*8 +: 8] = {8{ld_strb[k]}};
+        end
+    end
     always_ff @(posedge clk) begin
-        if (alu_we || ld_we || fp_we) vrf[inst[11:7]] <= (vd & ~wmask) | (wdata & wmask);
+        if ((alu_done && !to_scalar) || ld_we || fp_we) vrf[inst[11:7]] <= (st_data & ~port_m) | (port_d & port_m);
         else if (g_we) begin
             for (int k = 0; k < 64; k = k + 1)
                 if (g_strb[k]) vrf[g_addr][k*8 +: 8] <= g_wdata[k*8 +: 8];
         end
     end
-    logic unused;
-    assign unused = rst_n;
 endmodule
