@@ -17,11 +17,18 @@ if [ ! -f "$W/busybox/busybox" ]; then
     sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/; s/^CONFIG_TC=y/# CONFIG_TC is not set/' "$W/busybox/.config"
     make -C "$W/busybox" "${X[@]}" -j"$J" >> "$W/busybox.log" 2>&1
 fi
-sh "$HERE/mkinitramfs.sh" "$W/busybox/busybox" "$HERE/init.sh" > "$W/initramfs.list"
+# LIFT=path/to/omnibus_lift adds the X-Omnibus tests and translated Windows and Mac code (needs
+# the MinGW and Clang cross compilers as well)
+if [ -n "${LIFT:-}" ]; then rm -rf "$W/tests"; mkdir -p "$W/tests"; OMNIBUS_WORK="$W/e2e" OMNIBUS_REQUIRE=1 "$HERE/../../tools/e2e.sh" linux "$(realpath "$LIFT")" "$W/tests"; fi
+TESTS=; if [ -d "$W/tests" ]; then TESTS="$W/tests"; fi
+sh "$HERE/mkinitramfs.sh" "$W/busybox/busybox" "$HERE/init.sh" "$TESTS" > "$W/initramfs.list"
 
 python3 "$HERE/make_dts.py" --harts "$H" --ram-mb 64 > "$W/omnibus$H.dts"
 dtc -q -I dts -O dtb -o "$W/omnibus$H.dtb" "$W/omnibus$H.dts"
 
+for p in "$HERE"/patches/*.patch; do                         # once; a changed patch needs a fresh checkout
+    if ! patch -d "$W/linux" -p1 -R --dry-run -s -f < "$p" > /dev/null 2>&1; then patch -d "$W/linux" -p1 -s < "$p"; fi
+done
 mkdir -p "$W/kbuild"
 sed "s|^CONFIG_INITRAMFS_SOURCE=.*|CONFIG_INITRAMFS_SOURCE=\"$W/initramfs.list\"|" "$HERE/omnibus_defconfig" > "$W/linux/arch/riscv/configs/omnibus_defconfig"
 make -C "$W/linux" O="$W/kbuild" "${X[@]}" omnibus_defconfig > "$W/linux.log"

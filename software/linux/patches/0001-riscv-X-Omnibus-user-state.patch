@@ -1,0 +1,512 @@
+diff --git a/arch/riscv/Kconfig b/arch/riscv/Kconfig
+index fa8f2da87..073432004 100644
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -621,6 +621,17 @@ config RISCV_ISA_V_PREEMPTIVE
+ 	  preemption. Enabling this config will result in higher memory
+ 	  consumption due to the allocation of per-task's kernel Vector context.
+ 
++config RISCV_XOMNIBUS
++	bool "X-Omnibus user state (BriansOmnibus harts)"
++	depends on 64BIT && MMU && FPU && !RISCV_ISA_V
++	help
++	  Lets user programs use the BriansOmnibus hart's x86 and ARM condition
++	  flags, its total store order switch and its 512-bit vector registers,
++	  by saving them on context switches, forks and signals. The hart is
++	  detected at boot; the kernel still runs on others.
++
++	  If unsure, say N.
++
+ config RISCV_ISA_ZAWRS
+ 	bool "Zawrs extension support for more efficient busy waiting"
+ 	depends on RISCV_ALTERNATIVE
+diff --git a/arch/riscv/include/asm/processor.h b/arch/riscv/include/asm/processor.h
+index efa1b3519..f9efea4f7 100644
+--- a/arch/riscv/include/asm/processor.h
++++ b/arch/riscv/include/asm/processor.h
+@@ -56,6 +56,7 @@
+ 
+ struct task_struct;
+ struct pt_regs;
++struct xomnibus_state;
+ 
+ /*
+  * We use a flag to track in-kernel Vector context. Currently the flag has the
+@@ -107,6 +108,9 @@ struct thread_struct {
+ 	struct __riscv_v_ext_state vstate;
+ 	unsigned long align_ctl;
+ 	struct __riscv_v_ext_state kernel_vstate;
++#ifdef CONFIG_RISCV_XOMNIBUS
++	struct xomnibus_state *xomnibus;	/* NULL until first use */
++#endif
+ #ifdef CONFIG_SMP
+ 	/* Flush the icache on migration */
+ 	bool force_icache_flush;
+diff --git a/arch/riscv/include/asm/switch_to.h b/arch/riscv/include/asm/switch_to.h
+index 7594df37c..ace34ff50 100644
+--- a/arch/riscv/include/asm/switch_to.h
++++ b/arch/riscv/include/asm/switch_to.h
+@@ -14,6 +14,7 @@
+ #include <asm/processor.h>
+ #include <asm/ptrace.h>
+ #include <asm/csr.h>
++#include <asm/xomnibus.h>
+ 
+ #ifdef CONFIG_FPU
+ extern void __fstate_save(struct task_struct *save_to);
+@@ -101,6 +102,7 @@ do {							\
+ 		__switch_to_fpu(__prev, __next);	\
+ 	if (has_vector())					\
+ 		__switch_to_vector(__prev, __next);	\
++	xomnibus_switch(__prev, __next);		\
+ 	if (switch_to_should_flush_icache(__next))	\
+ 		local_flush_icache_all();		\
+ 	((last) = __switch_to(__prev, __next));		\
+diff --git a/arch/riscv/include/asm/xomnibus.h b/arch/riscv/include/asm/xomnibus.h
+new file mode 100644
+index 000000000..665469c53
+--- /dev/null
++++ b/arch/riscv/include/asm/xomnibus.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * X-Omnibus: the BriansOmnibus hart's extra user state.
++ *
++ *   CSR 0x800  memory ordering, bit 0: 0 = RVWMO, 1 = total store order
++ *   CSR 0x801  x86 / ARM condition flags
++ *   CSR 0x5C0  bit 0: user mode may use the above and the custom-0 flag instructions
++ *              bit 1: user mode has changed them since this bit was cleared
++ *
++ * plus a fixed 32 x 512-bit vector file reached with a subset of the V instructions. The subset
++ * is not RVV 1.0, so CONFIG_RISCV_ISA_V must stay off and none of this is advertised as "v".
++ *
++ * A thread gets the state on its first use, which traps. Threads that never use it pay for one
++ * pointer test per context switch.
++ */
++#ifndef _ASM_RISCV_XOMNIBUS_H
++#define _ASM_RISCV_XOMNIBUS_H
++
++#include <linux/jump_label.h>
++#include <linux/types.h>
++
++struct task_struct;
++struct pt_regs;
++
++struct xomnibus_state {
++	__u64 mode;
++	__u64 flags;
++	__u64 vl;
++	__u64 vtype;
++	__u8  v[32][64];
++};
++
++#ifdef CONFIG_RISCV_XOMNIBUS
++DECLARE_STATIC_KEY_FALSE(xomnibus_present);
++
++void __xomnibus_switch(struct task_struct *prev, struct task_struct *next);
++bool xomnibus_first_use(struct pt_regs *regs);
++void xomnibus_flush_thread(void);
++void xomnibus_save_current(void);
++void xomnibus_load_current(struct pt_regs *regs);
++int xomnibus_dup(struct task_struct *dst, struct task_struct *src);
++void xomnibus_free(struct task_struct *tsk);
++
++#define xomnibus_switch(prev, next)						\
++do {										\
++	if (static_branch_unlikely(&xomnibus_present) &&			\
++	    ((prev)->thread.xomnibus || (next)->thread.xomnibus))		\
++		__xomnibus_switch(prev, next);					\
++} while (0)
++#else
++#define xomnibus_switch(prev, next) do { } while (0)
++static inline bool xomnibus_first_use(struct pt_regs *regs) { return false; }
++static inline void xomnibus_flush_thread(void) { }
++static inline int xomnibus_dup(struct task_struct *dst, struct task_struct *src) { return 0; }
++static inline void xomnibus_free(struct task_struct *tsk) { }
++#endif
++
++#endif /* _ASM_RISCV_XOMNIBUS_H */
+diff --git a/arch/riscv/include/uapi/asm/sigcontext.h b/arch/riscv/include/uapi/asm/sigcontext.h
+index cd4f175dc..29dc26f30 100644
+--- a/arch/riscv/include/uapi/asm/sigcontext.h
++++ b/arch/riscv/include/uapi/asm/sigcontext.h
+@@ -11,6 +11,7 @@
+ /* The Magic number for signal context frame header. */
+ #define RISCV_V_MAGIC	0x53465457
+ #define END_MAGIC	0x0
++#define XOMNIBUS_MAGIC	0x4e4d4f58	/* "XOMN": followed by struct xomnibus_state */
+ 
+ /* The size of END signal context header. */
+ #define END_HDR_SIZE	0x0
+diff --git a/arch/riscv/kernel/Makefile b/arch/riscv/kernel/Makefile
+index 69dc8aaab..3db78a400 100644
+--- a/arch/riscv/kernel/Makefile
++++ b/arch/riscv/kernel/Makefile
+@@ -80,6 +80,7 @@ obj-$(CONFIG_RISCV_PROBE_UNALIGNED_ACCESS)	+= copy-unaligned.o
+ obj-$(CONFIG_FPU)		+= fpu.o
+ obj-$(CONFIG_FPU)		+= kernel_mode_fpu.o
+ obj-$(CONFIG_RISCV_ISA_V)	+= vector.o
++obj-$(CONFIG_RISCV_XOMNIBUS)	+= xomnibus.o
+ obj-$(CONFIG_RISCV_ISA_V)	+= kernel_mode_vector.o
+ obj-$(CONFIG_SMP)		+= smpboot.o
+ obj-$(CONFIG_SMP)		+= smp.o
+diff --git a/arch/riscv/kernel/process.c b/arch/riscv/kernel/process.c
+index e3142d8a6..658b43524 100644
+--- a/arch/riscv/kernel/process.c
++++ b/arch/riscv/kernel/process.c
+@@ -26,6 +26,7 @@
+ #include <asm/thread_info.h>
+ #include <asm/cpuidle.h>
+ #include <asm/vector.h>
++#include <asm/xomnibus.h>
+ #include <asm/cpufeature.h>
+ #include <asm/exec.h>
+ 
+@@ -163,6 +164,7 @@ void start_thread(struct pt_regs *regs, unsigned long pc,
+ 
+ void flush_thread(void)
+ {
++	xomnibus_flush_thread();
+ #ifdef CONFIG_FPU
+ 	/*
+ 	 * Reset FPU state and context
+@@ -184,6 +186,7 @@ void flush_thread(void)
+ 
+ void arch_release_task_struct(struct task_struct *tsk)
+ {
++	xomnibus_free(tsk);
+ 	/* Free the vector context of datap. */
+ 	if (has_vector())
+ 		riscv_v_thread_free(tsk);
+@@ -198,7 +201,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
+ 	memset(&dst->thread.kernel_vstate, 0, sizeof(struct __riscv_v_ext_state));
+ 	clear_tsk_thread_flag(dst, TIF_RISCV_V_DEFER_RESTORE);
+ 
+-	return 0;
++	return xomnibus_dup(dst, src);
+ }
+ 
+ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+diff --git a/arch/riscv/kernel/signal.c b/arch/riscv/kernel/signal.c
+index dcd282419..a0a406ecb 100644
+--- a/arch/riscv/kernel/signal.c
++++ b/arch/riscv/kernel/signal.c
+@@ -22,6 +22,7 @@
+ #include <asm/vector.h>
+ #include <asm/csr.h>
+ #include <asm/cacheflush.h>
++#include <asm/xomnibus.h>
+ 
+ unsigned long signal_minsigstksz __ro_after_init;
+ 
+@@ -147,6 +148,45 @@ static long __restore_v_state(struct pt_regs *regs, void __user *sc_vec)
+ #define __restore_v_state(task, regs) (0)
+ #endif
+ 
++#ifdef CONFIG_RISCV_XOMNIBUS
++#define XOMNIBUS_SC_SIZE (sizeof(struct __riscv_ctx_hdr) + 8 + sizeof(struct xomnibus_state))
++
++static bool xomnibus_in_frame(void)
++{
++	return static_branch_unlikely(&xomnibus_present) && current->thread.xomnibus;
++}
++
++static long save_xomnibus(void __user **sc)
++{
++	struct __riscv_ctx_hdr __user *hdr = *sc;
++	long err;
++
++	xomnibus_save_current();
++	err = __copy_to_user((void __user *)hdr + sizeof(*hdr) + 8, current->thread.xomnibus,
++			     sizeof(struct xomnibus_state));
++	err |= __put_user(XOMNIBUS_MAGIC, &hdr->magic);
++	err |= __put_user(XOMNIBUS_SC_SIZE, &hdr->size);
++	*sc += XOMNIBUS_SC_SIZE;
++	return err;
++}
++
++static long restore_xomnibus(struct pt_regs *regs, void __user *sc, __u32 size)
++{
++	if (!xomnibus_in_frame() || size != XOMNIBUS_SC_SIZE)
++		return -EINVAL;
++	xomnibus_save_current();		/* the registers no longer matter: mark them clean */
++	if (__copy_from_user(current->thread.xomnibus, sc + 8, sizeof(struct xomnibus_state)))
++		return -EFAULT;
++	xomnibus_load_current(regs);
++	return 0;
++}
++#else
++#define XOMNIBUS_SC_SIZE 0
++static inline bool xomnibus_in_frame(void) { return false; }
++static inline long save_xomnibus(void __user **sc) { return 0; }
++static inline long restore_xomnibus(struct pt_regs *regs, void __user *sc, __u32 size) { return -EINVAL; }
++#endif
++
+ static long restore_sigcontext(struct pt_regs *regs,
+ 	struct sigcontext __user *sc)
+ {
+@@ -195,6 +235,9 @@ static long restore_sigcontext(struct pt_regs *regs,
+ 
+ 			err = __restore_v_state(regs, sc_ext_ptr);
+ 			break;
++		case XOMNIBUS_MAGIC:
++			err = restore_xomnibus(regs, sc_ext_ptr, size);
++			break;
+ 		default:
+ 			return -EINVAL;
+ 		}
+@@ -215,6 +258,8 @@ static size_t get_rt_frame_size(bool cal_all)
+ 		if (cal_all || riscv_v_vstate_query(task_pt_regs(current)))
+ 			total_context_size += riscv_v_sc_size;
+ 	}
++	if (cal_all || xomnibus_in_frame())
++		total_context_size += XOMNIBUS_SC_SIZE;
+ 	/*
+ 	 * Preserved a __riscv_ctx_hdr for END signal context header if an
+ 	 * extension uses __riscv_extra_ext_header
+@@ -286,6 +331,8 @@ static long setup_sigcontext(struct rt_sigframe __user *frame,
+ 	/* Save the vector state. */
+ 	if (has_vector() && riscv_v_vstate_query(regs))
+ 		err |= save_v_state(regs, (void __user **)&sc_ext_ptr);
++	if (xomnibus_in_frame())
++		err |= save_xomnibus((void __user **)&sc_ext_ptr);
+ 	/* Write zero to fp-reserved space and check it on restore_sigcontext */
+ 	err |= __put_user(0, &sc->sc_extdesc.reserved);
+ 	/* And put END __riscv_ctx_hdr at the end. */
+diff --git a/arch/riscv/kernel/traps.c b/arch/riscv/kernel/traps.c
+index 51ebfd23e..c263da441 100644
+--- a/arch/riscv/kernel/traps.c
++++ b/arch/riscv/kernel/traps.c
+@@ -31,6 +31,7 @@
+ #include <asm/syscall.h>
+ #include <asm/thread_info.h>
+ #include <asm/vector.h>
++#include <asm/xomnibus.h>
+ #include <asm/irq_stack.h>
+ 
+ int show_unhandled_signals = 1;
+@@ -176,7 +177,7 @@ asmlinkage __visible __trap_section void do_trap_insn_illegal(struct pt_regs *re
+ 
+ 		local_irq_enable();
+ 
+-		handled = riscv_v_first_use_handler(regs);
++		handled = riscv_v_first_use_handler(regs) || xomnibus_first_use(regs);
+ 
+ 		local_irq_disable();
+ 
+diff --git a/arch/riscv/kernel/xomnibus.c b/arch/riscv/kernel/xomnibus.c
+new file mode 100644
+index 000000000..3694f28db
+--- /dev/null
++++ b/arch/riscv/kernel/xomnibus.c
+@@ -0,0 +1,210 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * X-Omnibus user state: see asm/xomnibus.h.
++ *
++ * The live registers belong to the current thread whenever it has a state. They are written back
++ * when it is switched out, forks or takes a signal, and only if the hardware says they changed:
++ * bit 1 of CSR 0x5C0 for flags and ordering, sstatus.VS (as kept in pt_regs) for the vectors.
++ */
++#include <linux/init.h>
++#include <linux/preempt.h>
++#include <linux/printk.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/sched/task_stack.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <asm/asm-extable.h>
++#include <asm/csr.h>
++#include <asm/processor.h>
++#include <asm/ptrace.h>
++#include <asm/xomnibus.h>
++
++#define CSR_XO_MODE	0x800
++#define CSR_XO_FLAGS	0x801
++#define CSR_XO_CTL	0x5C0
++#define XO_ENABLE	1UL
++#define XO_DIRTY	2UL
++
++#define V_ALL(insn)								\
++	insn(0) insn(1) insn(2) insn(3) insn(4) insn(5) insn(6) insn(7)		\
++	insn(8) insn(9) insn(10) insn(11) insn(12) insn(13) insn(14) insn(15)	\
++	insn(16) insn(17) insn(18) insn(19) insn(20) insn(21) insn(22) insn(23)	\
++	insn(24) insn(25) insn(26) insn(27) insn(28) insn(29) insn(30) insn(31)
++
++/* vse8.v / vle8.v vN, (t0), then t0 += 64. Encoded, as this kernel is built without V. */
++#define V_STORE(n) ".4byte 0x02028027 | " #n " << 7\n addi t0, t0, 64\n"
++#define V_LOAD(n)  ".4byte 0x02028007 | " #n " << 7\n addi t0, t0, 64\n"
++#define VSETVLI_T1_X0_E8M1 ".4byte 0x0c007357\n"
++
++DEFINE_STATIC_KEY_FALSE(xomnibus_present);
++static struct kmem_cache *xomnibus_cache;
++
++static void v_save(struct xomnibus_state *x)
++{
++	csr_set(CSR_STATUS, SR_VS);
++	x->vl = csr_read(0xC20);
++	x->vtype = csr_read(0xC21);
++	asm volatile("mv t0, %0\n" VSETVLI_T1_X0_E8M1 V_ALL(V_STORE) : : "r"(x->v) : "t0", "t1", "memory");
++	/* the store above changed vl and vtype under the owner: put them back (vsetvl x0, vl, vtype) */
++	asm volatile("mv t0, %0\n mv t1, %1\n .4byte 0x8062f057\n" : : "r"(x->vl), "r"(x->vtype) : "t0", "t1");
++	csr_clear(CSR_STATUS, SR_VS);
++}
++
++static void v_load(const struct xomnibus_state *x)
++{
++	csr_set(CSR_STATUS, SR_VS);
++	asm volatile("mv t0, %0\n" VSETVLI_T1_X0_E8M1 V_ALL(V_LOAD) : : "r"(x->v) : "t0", "t1", "memory");
++	asm volatile("mv t0, %0\n mv t1, %1\n .4byte 0x8062f057\n" : : "r"(x->vl), "r"(x->vtype) : "t0", "t1");
++	csr_clear(CSR_STATUS, SR_VS);
++}
++
++/* Write the live registers of `tsk`, the current thread, back to its state. */
++static void save(struct task_struct *tsk)
++{
++	struct xomnibus_state *x = tsk->thread.xomnibus;
++	struct pt_regs *regs = task_pt_regs(tsk);
++
++	if (csr_read(CSR_XO_CTL) & XO_DIRTY) {
++		x->mode = csr_read(CSR_XO_MODE);
++		x->flags = csr_read(CSR_XO_FLAGS);
++		csr_write(CSR_XO_CTL, XO_ENABLE);
++	}
++	if ((regs->status & SR_VS) == SR_VS_DIRTY) {
++		v_save(x);
++		regs->status = (regs->status & ~SR_VS) | SR_VS_CLEAN;
++	}
++}
++
++static void load(struct task_struct *tsk, struct pt_regs *regs)
++{
++	const struct xomnibus_state *x = tsk->thread.xomnibus;
++
++	csr_write(CSR_XO_MODE, x->mode);
++	csr_write(CSR_XO_FLAGS, x->flags);
++	csr_write(CSR_XO_CTL, XO_ENABLE);
++	v_load(x);
++	regs->status = (regs->status & ~SR_VS) | SR_VS_CLEAN;
++}
++
++/* No state: user mode traps on first use, and nothing of the last owner is left to see. */
++static void disable(void)
++{
++	csr_write(CSR_XO_CTL, 0);
++	csr_write(CSR_XO_MODE, 0);
++}
++
++void __xomnibus_switch(struct task_struct *prev, struct task_struct *next)
++{
++	if (prev->thread.xomnibus)
++		save(prev);
++	if (next->thread.xomnibus)
++		load(next, task_pt_regs(next));
++	else
++		disable();
++}
++
++void xomnibus_save_current(void)
++{
++	preempt_disable();
++	save(current);
++	preempt_enable();
++}
++
++void xomnibus_load_current(struct pt_regs *regs)
++{
++	preempt_disable();
++	load(current, regs);
++	preempt_enable();
++}
++
++static bool uses_xomnibus(u32 insn)
++{
++	u32 csr = insn >> 20, width = insn >> 12 & 7;
++
++	switch (insn & 0x7f) {
++	case 0x0b:						/* custom-0: flag operations */
++	case 0x57:						/* OP-V */
++		return true;
++	case 0x07:						/* vector loads and stores */
++	case 0x27:
++		return width == 0 || width >= 5;
++	case 0x73:						/* CSR access */
++		return width != 0 && (csr == CSR_XO_MODE || csr == CSR_XO_FLAGS ||
++				      (csr >= 0x008 && csr <= 0x00f) || (csr >= 0xc20 && csr <= 0xc22));
++	}
++	return false;
++}
++
++bool xomnibus_first_use(struct pt_regs *regs)
++{
++	u16 __user *pc = (u16 __user *)regs->epc;
++	struct xomnibus_state *x;
++	u16 lo, hi;
++
++	if (!static_branch_unlikely(&xomnibus_present) || current->thread.xomnibus)
++		return false;
++	if (get_user(lo, pc) || (lo & 3) != 3 || get_user(hi, pc + 1) || !uses_xomnibus((u32)hi << 16 | lo))
++		return false;
++	x = kmem_cache_zalloc(xomnibus_cache, GFP_KERNEL);
++	if (!x) {
++		force_sig(SIGBUS);
++		return true;
++	}
++	x->vtype = 1UL << 63;					/* vill, as after reset */
++	preempt_disable();
++	current->thread.xomnibus = x;
++	load(current, regs);
++	preempt_enable();
++	return true;						/* and retry the instruction */
++}
++
++void xomnibus_free(struct task_struct *tsk)
++{
++	if (tsk->thread.xomnibus)
++		kmem_cache_free(xomnibus_cache, tsk->thread.xomnibus);
++	tsk->thread.xomnibus = NULL;
++}
++
++void xomnibus_flush_thread(void)
++{
++	if (!current->thread.xomnibus)
++		return;
++	preempt_disable();
++	disable();
++	task_pt_regs(current)->status &= ~SR_VS;
++	xomnibus_free(current);
++	preempt_enable();
++}
++
++/* fork and clone: the child starts with a copy, loaded when it is first switched to */
++int xomnibus_dup(struct task_struct *dst, struct task_struct *src)
++{
++	dst->thread.xomnibus = NULL;
++	if (!src->thread.xomnibus)
++		return 0;
++	dst->thread.xomnibus = kmem_cache_alloc(xomnibus_cache, GFP_KERNEL);
++	if (!dst->thread.xomnibus)
++		return -ENOMEM;
++	if (src == current)
++		xomnibus_save_current();
++	memcpy(dst->thread.xomnibus, src->thread.xomnibus, sizeof(struct xomnibus_state));
++	return 0;
++}
++
++static int __init xomnibus_init(void)
++{
++	long ok = 1;
++
++	/* is CSR 0x5C0 there? */
++	asm volatile("1: csrwi 0x5C0, 0\n2:\n"
++		     _ASM_EXTABLE_UACCESS_ERR(1b, 2b, %0) : "+r"(ok));
++	if (ok != 1)
++		return 0;
++	xomnibus_cache = kmem_cache_create_usercopy("xomnibus", sizeof(struct xomnibus_state), 64,
++						    SLAB_PANIC, 0, sizeof(struct xomnibus_state), NULL);
++	static_branch_enable(&xomnibus_present);
++	pr_info("riscv: X-Omnibus: user programs may use hardware x86/ARM flags, total store order and 512-bit vectors\n");
++	return 0;
++}
++early_initcall(xomnibus_init);

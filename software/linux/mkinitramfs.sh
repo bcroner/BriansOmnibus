@@ -1,6 +1,6 @@
 #!/bin/sh
-# Write the initramfs file list for BusyBox: mkinitramfs.sh BUSYBOX INIT_SH > list
-BB=$1; INIT=$2
+# Write the initramfs file list for BusyBox: mkinitramfs.sh BUSYBOX INIT_SH [DIR_OF_TESTS] > list
+BB=$1; INIT=$2; TESTS=$3
 cat <<LIST
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
@@ -21,3 +21,7 @@ for a in sh ash ls cat echo uname mount umount ps dmesg free uptime df mkdir rm 
          env id hostname whoami vi top kill sync time dc bc md5sum sha256sum basename dirname poweroff; do
   echo "slink /bin/$a /bin/busybox 0777 0 0"
 done
+if [ -n "$TESTS" ]; then
+  echo "dir /omnibus 0755 0 0"
+  for f in "$TESTS"/*; do echo "file /omnibus/$(basename "$f") $f 0755 0 0"; done
+fi

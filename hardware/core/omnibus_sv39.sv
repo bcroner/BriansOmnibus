@@ -36,6 +36,7 @@ module omnibus_sv39 (
     // walker's bus port: one doubleword read, held until ack
     output logic        w_req,
     output logic [63:0] w_addr,
+    input  logic        w_allow,          // physical memory protection permits w_addr
     input  logic        w_ack,
     input  logic [63:0] w_pte
 );
@@ -95,7 +96,7 @@ module omnibus_sv39 (
     assign w_addr = {8'd0, base, idx, 3'd0};
 
     logic        bad, leaf, bad_leaf, in_ram;
-    assign in_ram   = (w_addr[63:31] == 33'd1);
+    assign in_ram   = (w_addr[63:31] == 33'd1) && w_allow;
     assign leaf     = w_pte[1] || w_pte[3];
     assign bad      = !w_pte[0] || (!w_pte[1] && w_pte[2]) || (w_pte[63:54] != 10'd0) ||
                       (!leaf && (lvl == 2'd0 || w_pte[4] || w_pte[6] || w_pte[7]));

@@ -8,6 +8,7 @@
 #   e2e.sh bare SIM TEST                           hardware/sim/sw/TEST.c on the RTL
 #   e2e.sh vector SIM SEED                         random vector program: RTL against QEMU
 #   e2e.sh float SIM SEED                          random floating-point program: RTL against QEMU
+#   e2e.sh linux LIFT DIR                          translated programs and tests for the Linux image
 #   e2e.sh firmware [SIM]                          boot firmware on QEMU, or on the RTL
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -72,6 +73,18 @@ rtl)
     grep -v '^#' raw.txt > got.txt
     grep '^#' raw.txt | while read -r line; do echo "${line% *} $((16#${line##* }))"; done
     compare got.txt ;;
+linux)                                   # translated programs for Linux on the core, using X-Omnibus: into $2
+    lift="$1"; dest="$2"; rv="$(pick riscv64-linux-gnu-gcc)"
+    for isa in x86 arm; do
+        guest $isa -O2 11.0; native "-DROUNDS=4"; blob
+        "$lift" $GUEST --load $BASE --bin lift.bin --header lift.h
+        "$rv" -O2 -DROUNDS=4 -march=rv64gc -mabi=lp64d -static -nostdlib -mcmodel=medany -mno-relax -fno-builtin -ffreestanding -I. -I"$G" \
+            "$G/driver.c" blob.S -Wl,-Ttext=0x80000000 -Wl,--section-start=.lift=$BASE -Wl,--build-id=none -o "$dest/xlate-$isa" 2> cc.log || { cat cc.log; exit 1; }
+        md5sum < want.txt | cut -d' ' -f1 > "$dest/xlate-$isa.md5"
+    done
+    "$lift" guest.dylib --elf "$dest/gcd" --call gcd --args 1071,462
+    "$rv" -O2 -Wall -Wextra -static "$ROOT/software/linux/tests/xomni.c" -o "$dest/xomni" -lpthread
+    echo "[PASS] wrote xlate-x86, xlate-arm, gcd and xomni" ;;
 cli)
     lift="$1"; q="$(pick qemu-riscv64 qemu-riscv64-static)"
     guest x86 -O2 ""; guest arm -O2 11.0

@@ -8,13 +8,18 @@ enum { V = 1, R = 2, W = 4, X = 8, U = 16, A = 64, D = 128, RWX = V | R | W | X 
 static uint64_t root[512] __attribute__((aligned(4096))), mid[512] __attribute__((aligned(4096))), leaf[512] __attribute__((aligned(4096)));
 static uint8_t frame[4][4096] __attribute__((aligned(4096)));
 #define VA 0x40000000ull
-static volatile uint64_t cause, epc, tval, fix, count, claimed;
+static volatile uint64_t cause, epc, tval, fix, count, claimed, after_user;
 
+// Runs in U mode at another address, so it must be position independent. li needs no memory.
+__asm__(".balign 4096\nucode:\nuser_flags:\n .insn r 0x0B, 0, 0, x10, x10, x10\n .insn r 0x0B, 4, 0, x10, x10, x10\n csrwi 0x800, 1\n ecall\n csrr t0, 0x5C0\n ecall\n .balign 4096\n");
+extern uint8_t ucode[], user_flags[];
 uint64_t trap(uint64_t c, uint64_t pc, uint64_t tv, uint64_t *f) {
     (void)f;
     if (c == 9) { csr_set(mstatus, 0x1800); return pc + 4; }          // ecall from S: carry on in M mode
+    if (c == 8) { csr_set(mstatus, 0x1800); return after_user; }
     cause = c; epc = pc; tval = tv; ++count;
     if (c == (1ull << 63 | 11)) { claimed = PLIC(0x200004); UART8(1) = 0; PLIC(0x200004) = (uint32_t)claimed; return pc; }
+    if (c == 1) { csr_write(0x3A0, 0x1F1F); return pc; }               // allow execution and retry
     if (c == 24) { SMC_TLB_CTRL = 0; return pc; }
     if (fix) {                                                        // repair the page table and retry
         uint64_t old = leaf[(tv - VA) >> 12];
@@ -26,6 +31,9 @@ uint64_t trap(uint64_t c, uint64_t pc, uint64_t tv, uint64_t *f) {
 }
 static uint64_t pte(const void *p, uint64_t bits) { return (uint64_t)(uintptr_t)p >> 12 << 10 | bits; }
 static void to_s(void) { __asm__ volatile("csrc mstatus, %0\n csrs mstatus, %1\n la t0, 1f\n csrw mepc, t0\n mret\n1:" :: "r"(0x1800ul), "r"(0x800ul) : "t0", "memory"); }
+static void umode(uint64_t pc) {
+    __asm__ volatile("la t0, 1f\n sd t0, (%2)\n csrc mstatus, %1\n csrw mepc, %0\n mret\n.align 2\n1:" :: "r"(pc), "r"(0x1800ul), "r"(&after_user) : "t0", "a0", "memory");
+}
 static void to_m(void) { __asm__ volatile("ecall" ::: "memory"); }
 static void sfence(void) { __asm__ volatile("sfence.vma" ::: "memory"); }
 #define LD(p) ({ uint64_t v_; __asm__ volatile(".option push\n.option norvc\n ld %0, 0(%1)\n.option pop" : "=r"(v_) : "r"(p), "0"(0) : "memory"); v_; })
@@ -44,6 +52,7 @@ int main(int hart) {
     *(uint16_t *)(void *)frame[0] = (uint16_t)(addi >> 16);
     *(uint16_t *)(void *)(frame[0] + 2) = 0x8082;
     __asm__ volatile("fence.i");
+    csr_write(0x3B0, ~0ull >> 10); csr_write(0x3A0, 0x1F);               // PMP: everything open for now
     csr_write(satp, 8ull << 60 | (uintptr_t)root >> 12); sfence();
     CHECK(csr_read(satp) >> 60 == 8);
     uint64_t (*fn)(uint64_t) = (uint64_t (*)(uint64_t))(uintptr_t)(VA + 0xFFE);
@@ -98,6 +107,36 @@ int main(int hart) {
     csr_clear(mip, 0x200); CHECK(csr_read(mip) & 0x200);                // the wire, not a latched bit
     csr_set(mip, 2); csr_clear(mip, 2);                                 // changing another bit must not latch the wire
     UART8(1) = 0; CHECK(PLIC(0x201004) == 10); PLIC(0x201004) = 10; CHECK(!(csr_read(mip) & 0x200));
-    put_str("[PASS] supervisor mode, Sv39 and PLIC\n");
+    // ---- user mode and X-Omnibus: off until CSR 0x5C0 says so, and "dirty" only when used
+    leaf[4] = pte(ucode, V | R | X | U | A | D); sfence();
+    uint64_t u = VA + 0x4000 + ((uintptr_t)user_flags & 0xFFF);
+    CHECK((uintptr_t)user_flags >> 12 == (uintptr_t)ucode >> 12 && csr_read(0x5C0) == 0);
+    umode(u); CHECK(count == 3 && cause == 2 && epc == u + 8); count = 0;       // two flag operations and a CSR write
+    csr_write(0x5C0, 1); umode(u + 12); CHECK(count == 0 && csr_read(0x5C0) == 1);           // only an ecall
+    umode(u); CHECK(count == 0 && csr_read(0x5C0) == 3 && csr_read(0x801) == 0x12 && csr_read(0x7C0) == 1); // Z, P; ordering on
+    csr_write(0x5C0, 1); umode(u + 16); CHECK(count == 1 && cause == 2); count = 0;          // user mode may not touch 0x5C0
+    csr_write(0x800, 0);
+
+    // ---- physical memory protection. Entry 0: one page, nothing allowed; entry 1: the rest
+    csr_write(0x3A0, 0); csr_write(0x3B1, ~0ull >> 10); csr_write(0x3B0, (uintptr_t)frame[1] >> 2 | 0x1FF); csr_write(0x3A0, 0x1F18);
+    CHECK(csr_read(0x3A0) == 0x1F18 && csr_read(0x3B0) == ((uintptr_t)frame[1] >> 2 | 0x1FF));
+    LD((uintptr_t)frame[1]); CHECK(count == 0);                         // M mode is not bound by it
+    to_s(); (void)LD(VA + 0x2000); to_m(); EXPECT(5, VA + 0x2000);
+    to_s(); SD((uintptr_t)frame[1] + 8, 1); to_m(); EXPECT(7, (uintptr_t)frame[1] + 8); CHECK(*(uint64_t *)(void *)(frame[1] + 8) == 77);
+    to_s(); __asm__ volatile("amoadd.d t2, %1, (%0)" :: "r"((uintptr_t)frame[1] + 8), "r"(5ul) : "t2", "memory"); to_m(); EXPECT(7, (uintptr_t)frame[1] + 8);
+    to_s(); (void)LD((uintptr_t)frame[1] - 8); (void)LD((uintptr_t)frame[1] + 4096); to_m(); CHECK(count == 0);     // the neighbours are fine
+    csr_write(0x3A0, 0x1F1B); to_s(); (void)LD(VA + 0x2000); to_m(); CHECK(count == 0);                             // read and write
+    csr_write(0x3A0, 0x1F19); to_s(); (void)LD(VA + 0x2000); SD(VA + 0x2008, 1); to_m(); EXPECT(7, VA + 0x2008);    // read only
+    csr_write(0x3B0, (uintptr_t)frame[0] >> 2 | 0x1FF); csr_write(0x3A0, 0x1F1B);                                    // no execute, on the second half of an instruction
+    *(uint32_t *)(void *)frame[0] = 0x80820000u | addi >> 16; *(uint16_t *)(void *)(frame[2] + 0xFFE) = (uint16_t)addi; __asm__ volatile("fence.i");
+    to_s(); r = fn(4); to_m(); CHECK(r == 1238 && epc == VA + 0xFFE); EXPECT(1, VA + 0x1000);
+    csr_write(0x3B0, (uintptr_t)mid >> 2 | 0x1FF); csr_write(0x3A0, 0x1F18); sfence();                               // a page table the walker may not read
+    to_s(); (void)LD(VA + 0x3000); to_m(); EXPECT(5, VA + 0x3000);
+    csr_write(0x3B0, (uintptr_t)frame[2] >> 2); csr_write(0x3B1, ((uintptr_t)frame[2] + 4096) >> 2); csr_write(0x3B2, ~0ull >> 10);
+    csr_write(0x3A0, 0x1F8800); sfence();                               // entry 1: TOR, locked, no access: binds M mode as well
+    LD((uintptr_t)frame[2] + 8); EXPECT(5, (uintptr_t)frame[2] + 8);
+    csr_write(0x3A0, 0x1F0F0F); csr_write(0x3B1, 0); csr_write(0x3B0, 0);                                            // locked: entry 1 and both its addresses stay
+    CHECK((csr_read(0x3A0) >> 8 & 0xFF) == 0x88); LD((uintptr_t)frame[2] + 8); EXPECT(5, (uintptr_t)frame[2] + 8);
+    put_str("[PASS] privilege modes, Sv39, PMP, PLIC and user-mode X-Omnibus\n");
     return 0;
 }

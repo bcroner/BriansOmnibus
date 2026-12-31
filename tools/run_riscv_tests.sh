@@ -8,7 +8,6 @@ CC="${RISCV_CC:-riscv64-unknown-elf-gcc}"; NM="${CC%gcc}nm"
 [ -x "$SIM" ] || { echo "no simulator at $SIM" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT"
 FLAGS=(-march=rv64imafdc_zicsr_zifencei -mabi=lp64d -static -mcmodel=medany -fvisibility=hidden -nostartfiles -I"$SRC/isa/macros/scalar")
-SKIP=" rv64mi-breakpoint rv64mi-pmpaddr "                      # no debug triggers, no physical memory protection
 # picolibc supplies string.h for the -v environment
 VLIBS=(); if [ -f "$("$CC" -print-file-name=picolibc.specs)" ]; then VLIBS=(--specs=picolibc.specs); fi
 
@@ -24,7 +23,7 @@ one() {  # env suite test
     done
 }
 export -f one; export SIM SRC OUT CC NM
-list() { local env="$1" s f; shift; for s in "$@"; do for f in "$SRC/isa/$s"/*.S; do f="$(basename "$f" .S)"; case "$SKIP" in *" $s-$f "*) ;; *) echo "$env $s $f" ;; esac; done; done; }
+list() { local env="$1" s f; shift; for s in "$@"; do for f in "$SRC/isa/$s"/*.S; do f="$(basename "$f" .S)"; echo "$env $s $f"; done; done; }
 { list p rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64mi rv64si; list v rv64ui rv64um rv64ua rv64uc rv64uf rv64ud; } > "$OUT/list"
 while read -r e s t; do
     while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-2}" ]; do wait -n || true; done

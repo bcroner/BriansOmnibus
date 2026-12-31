@@ -1,6 +1,6 @@
 // BriansOmnibus hart: single-issue, in-order, five stages (IF ID EX MEM WB).
-//   RV64IMAFDC + Zicsr + Zifencei with M, S and U modes and Sv39; RVV subset, X-Omnibus flag ops
-//   and CSRs. No PMP: S mode can reach all of memory, firmware included.
+//   RV64IMAFDC + Zicsr + Zifencei with M, S and U modes, Sv39, PMP and two debug triggers;
+//   RVV subset, X-Omnibus flag ops and CSRs. User mode may use X-Omnibus once CSR 0x5C0 allows it.
 //   * Floating point issues from MEM into a pipelined unit, one operation per cycle, and leaves
 //     the integer pipeline at once: nothing after MEM can fault. A busy bit per FP register makes
 //     a later reader or writer of the same register wait. Results for integer registers are waited
@@ -73,7 +73,7 @@ module omnibus_rv64_cpu #(
     localparam logic [4:0] C_BRANCH = 5'd1, C_JAL = 5'd2, C_JALR = 5'd3,
         C_LOAD = 5'd4, C_STORE = 5'd5, C_AMO = 5'd6, C_MULDIV = 5'd7, C_SYS = 5'd8,
         C_FENCE = 5'd9, C_FENCEI = 5'd10, C_VSET = 5'd11, C_VLOAD = 5'd12,
-        C_VSTORE = 5'd13, C_VALU = 5'd14, C_FP = 5'd16, C_VFP = 5'd17;
+        C_VSTORE = 5'd13, C_VALU = 5'd14, C_XOMNI = 5'd15, C_FP = 5'd16, C_VFP = 5'd17;
     localparam logic [2:0] K_LINE = 3'd0, K_WRITE = 3'd1, K_AMO = 3'd2, K_LR = 3'd3,
         K_SC = 3'd4, K_IOR = 3'd5, K_IOW = 3'd6;
     localparam logic [31:0] NOP = 32'h0000_0013;
@@ -136,7 +136,14 @@ module omnibus_rv64_cpu #(
         .i_ok(i_ok), .i_fault(i_xfault), .i_access(i_xaccess), .i_pa(fpa),
         .d_en(dx_en), .d_va(dx_va), .d_write(dx_write), .d_user(dpriv == PRV_U), .d_sum(ms_sum), .d_mxr(ms_mxr),
         .d_clear(trap || m_ready), .d_ok(dx_ok), .d_fault(dx_fault), .d_access(dx_access), .d_pa(dx_pa),
-        .w_req(w_req), .w_addr(w_addr), .w_ack(w_ack), .w_pte(w_pte)
+        .w_req(w_req), .w_addr(w_addr), .w_allow(pmp_w), .w_ack(w_ack), .w_pte(w_pte)
+    );
+    logic        pmp_i, pmp_d, pmp_w, pmp_hit, pmp_settling;
+    logic [63:0] pmp_rd;
+    omnibus_pmp u_pmp (
+        .clk(clk), .rst_n(rst_n), .csr_we(csr_we), .csr_addr(csr_a), .csr_wdata(csr_wd), .csr_rdata(pmp_rd), .csr_hit(pmp_hit),
+        .settling(pmp_settling), .i_page(fpa[31:12]), .i_priv(priv), .i_ok(pmp_i),
+        .d_page(pa_now[31:12]), .d_priv(dpriv), .d_write(dx_write), .d_ok(pmp_d), .w_page(w_addr[31:12]), .w_ok(pmp_w)
     );
 
     // ------------------------------------------------------------------ IF
@@ -148,8 +155,8 @@ module omnibus_rv64_cpu #(
     logic [255:0] if_line;
     assign fva      = half_v ? pc + 64'd2 : pc;
     assign if_line  = ic_data[fva[11:5]];
-    assign if_hit   = i_ok && ic_v[fva[11:5]] && (ic_tag[fva[11:5]] == fpa[63:12]);
-    assign if_fault = i_xfault || (i_ok && !is_ram(fpa));
+    assign if_hit   = i_ok && !pmp_settling && ic_v[fva[11:5]] && (ic_tag[fva[11:5]] == fpa[63:12]);
+    assign if_fault = !pmp_settling && (i_xfault || (i_ok && !(is_ram(fpa) && pmp_i)));
     assign if_par   = if_line[{fva[4:1], 4'd0} +: 16];
     assign if_c     = !half_v && (if_par[1:0] != 2'b11);
     assign if_split = !half_v && !if_c && (fva[4:1] == 4'hF);
@@ -719,7 +726,14 @@ module omnibus_rv64_cpu #(
             12'hB00, 12'hC00: csr_rd = mcycle;
             12'hB02, 12'hC02: csr_rd = minstret;
             12'hC01: csr_rd = mtime;
-            12'h7C0, 12'h7C1: csr_rd = ext_rd;
+            12'h7C0, 12'h7C1, 12'h5C0: csr_rd = ext_rd;
+            12'h800, 12'h801: begin csr_rd = ext_rd; csr_ok = (priv != PRV_U) || xo_user; end
+            12'h7A0: csr_rd = {63'd0, tselect};
+            12'h7A1: csr_rd = {4'd2, 53'd0, tcfg[tselect][5], 1'b0, tcfg[tselect][4:0]};      // mcontrol: exact address, breakpoint exception
+            12'h7A2: csr_rd = tdata2[tselect];
+            12'h7A4: csr_rd = 64'd4;                              // tinfo: type 2 only
+            12'h3A0, 12'h3A2, 12'h3B0, 12'h3B1, 12'h3B2, 12'h3B3, 12'h3B4, 12'h3B5, 12'h3B6, 12'h3B7, 12'h3B8, 12'h3B9,
+            12'h3BA, 12'h3BB, 12'h3BC, 12'h3BD, 12'h3BE, 12'h3BF: csr_rd = pmp_rd;
             12'h001: begin csr_rd = {59'd0, fflags}; csr_ok = (ms_fs != 2'b00); end
             12'h002: begin csr_rd = {61'd0, frm}; csr_ok = (ms_fs != 2'b00); end
             12'h003: begin csr_rd = {56'd0, frm, fflags}; csr_ok = (ms_fs != 2'b00); end
@@ -749,8 +763,12 @@ module omnibus_rv64_cpu #(
     logic csr_writes;
     assign csr_writes = is_csr && (f3[1:0] == 2'b01 || m_inst[19:15] != 5'd0);
 
+    logic       xo_user;
+    logic       tselect, trig_x, trig_d;
+    logic [5:0] tcfg [0:1];                                       // M S U execute store load
+    logic [63:0] tdata2 [0:1];
     omnibus_isa_ext u_ext (
-        .clk(clk), .rst_n(rst_n), .csr_we(csr_we), .flag_update_en(m_valid && m_done && m_flagwe),
+        .clk(clk), .rst_n(rst_n), .user_mode(priv == PRV_U), .user_enable(xo_user), .csr_we(csr_we), .flag_update_en(m_valid && m_done && m_flagwe),
         .csr_addr(csr_a), .csr_wdata(csr_wd), .csr_rdata(ext_rd), .alu_flags(m_flags),
         .shadow_flags(arch_flags), .tso_mode_active(tso_memory_en)
     );
@@ -778,15 +796,30 @@ module omnibus_rv64_cpu #(
     assign dx_stall  = dx_en && !dx_ok;                          // walking, or about to fault
     assign to_s      = (priv != PRV_M) && (trap_cause[63] ? mideleg[trap_cause[5:0]] : medeleg[trap_cause[5:0]]);
 
+    // Debug triggers. In M and S mode they fire only with interrupts on, so that one inside the
+    // breakpoint handler itself cannot loop.
+    always_comb begin
+        trig_x = 1'b0; trig_d = 1'b0;
+        for (int k = 0; k < 2; k = k + 1)
+            if ((priv == PRV_M && tcfg[k][5] && mie_g) || (priv == PRV_S && tcfg[k][4] && (sie_g || !medeleg[3])) || (priv == PRV_U && tcfg[k][3])) begin
+                if (tcfg[k][2] && m_pc == tdata2[k]) trig_x = 1'b1;
+                if (is_acc && ea == tdata2[k] && ((tcfg[k][1] && dx_write) || (tcfg[k][0] && !dx_write) || (tcfg[k][0] && m_cls == C_AMO))) trig_d = 1'b1;
+            end
+    end
+
     always_comb begin
         exc_now = m_exc; trap_cause = m_cause; trap_tval = m_tval;
-        if (!m_exc) begin
+        if (trig_x || (trig_d && !m_exc)) begin
+            exc_now = 1'b1; trap_cause = 64'd3; trap_tval = trig_x ? m_pc : ea;
+        end else if (!m_exc) begin
             case (m_cls)
+                C_XOMNI: if (priv == PRV_U && !xo_user) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_raw}; end
                 C_LOAD, C_STORE: begin
                     if (m_fpmem && ms_fs == 2'b00) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_raw}; end
                     else if (st_span) begin exc_now = 1'b1; trap_cause = 64'd6; trap_tval = ea; end
                     else if (dx_stall) begin exc_now = dx_fault; trap_cause = dx_cause; trap_tval = half ? va_now : ea; end
                     else if (watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; trap_tval = half ? va_now : ea; end
+                    else if (!pmp_d) begin exc_now = 1'b1; trap_cause = (m_cls == C_STORE) ? 64'd7 : 64'd5; trap_tval = half ? va_now : ea; end
                     else if (!is_ram(pa_now)) begin
                         trap_tval = ea;
                         if (pa_now[63:31] != 33'd0) begin exc_now = 1'b1; trap_cause = (m_cls == C_STORE) ? 64'd7 : 64'd5; end
@@ -801,7 +834,7 @@ module omnibus_rv64_cpu #(
                         exc_now = 1'b1; trap_cause = (m_inst[31:27] == 5'b00010) ? 64'd4 : 64'd6;
                     end else if (dx_stall) begin exc_now = dx_fault; trap_cause = dx_cause; end
                     else if (watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; end
-                    else if (!is_ram(pa_now)) begin
+                    else if (!is_ram(pa_now) || !pmp_d) begin
                         exc_now = 1'b1; trap_cause = (m_inst[31:27] == 5'b00010) ? 64'd5 : 64'd7;
                     end
                 end
@@ -809,7 +842,7 @@ module omnibus_rv64_cpu #(
                     if (vill || vbytes_full > 10'd64 || ms_vs == 2'b00) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_raw}; end
                     else if (dx_stall) begin exc_now = dx_fault; trap_cause = dx_cause; trap_tval = (beat == 2'd0) ? ea : va_now; end
                     else if (vl != 7'd0 && watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; trap_tval = (beat == 2'd0) ? ea : va_now; end
-                    else if (vl != 7'd0 && !is_ram(pa_now)) begin
+                    else if (vl != 7'd0 && !(is_ram(pa_now) && pmp_d)) begin
                         exc_now = 1'b1; trap_cause = (m_cls == C_VSTORE) ? 64'd7 : 64'd5; trap_tval = ea;
                     end
                 end
@@ -911,7 +944,7 @@ module omnibus_rv64_cpu #(
                 end
                 C_SYS: begin
                     late_val = csr_rd;
-                    if (is_csr && csr_a == 12'h7C0) m_done = sb_empty;     // switch ordering on an empty buffer
+                    if (is_csr && (csr_a == 12'h7C0 || csr_a == 12'h800)) m_done = sb_empty;     // switch ordering on an empty buffer
                     if (is_sfence || (is_csr && csr_a == 12'h180)) m_done = sb_empty;
                     if (is_csr && (csr_a == 12'h001 || csr_a == 12'h003)) m_done = !fpu_busy;   // flags still to come
                     if (m_inst == 32'h1050_0073) m_done = irq_any;         // wfi
@@ -935,7 +968,7 @@ module omnibus_rv64_cpu #(
             flush_all = 1'b1; flush_pc = sepc;
         end else if (m_valid && m_done && ((m_cls == C_SYS && is_sfence) || (csr_we && csr_a == 12'h180))) begin
             flush_all = 1'b1; vm_flush = 1'b1;                    // refetch under the new translation
-        end else if (m_valid && m_done && m_cls == C_FENCEI) begin
+        end else if (m_valid && m_done && (m_cls == C_FENCEI || (csr_we && pmp_hit))) begin
             flush_all = 1'b1;
         end
     end
@@ -963,7 +996,8 @@ module omnibus_rv64_cpu #(
             priv <= PRV_M; ms_mpp <= PRV_U; ms_mprv <= 1'b0; ms_sum <= 1'b0; ms_mxr <= 1'b0; ms_tvm <= 1'b0; ms_tw <= 1'b0; ms_tsr <= 1'b0;
             sie_g <= 1'b0; spie <= 1'b0; spp <= 1'b0; ssip <= 1'b0; stip <= 1'b0; seip <= 1'b0; satp_on <= 1'b0; satp_ppn <= 44'd0;
             medeleg <= 64'd0; mideleg <= 64'd0; stvec <= 64'd0; sscratch <= 64'd0; sepc <= 64'd0; scause <= 64'd0; stval <= 64'd0;
-            mcounteren <= 32'd0; scounteren <= 32'd0;
+            mcounteren <= 32'd0; scounteren <= 32'd0; tselect <= 1'b0;
+            tcfg[0] <= 6'd0; tcfg[1] <= 6'd0; tdata2[0] <= 64'd0; tdata2[1] <= 64'd0;
             mie_g <= 1'b0; mpie <= 1'b0; ms_vs <= 2'b00; ms_fs <= 2'b00; frm <= 3'd0; fflags <= 5'd0; mie <= 64'd0; mtvec <= 64'd0; mscratch <= 64'd0;
             mepc <= 64'd0; mcause <= 64'd0; mtval <= 64'd0; mcycle <= 64'd0; minstret <= 64'd0;
             vl <= 7'd0; vsew <= 2'd0; vill <= 1'b1; vta <= 1'b0; vma <= 1'b0;
@@ -1012,6 +1046,9 @@ module omnibus_rv64_cpu #(
                     12'h341: mepc     <= {csr_wd[63:1], 1'b0};
                     12'h342: mcause   <= csr_wd;
                     12'h343: mtval    <= csr_wd;
+                    12'h7A0: tselect <= csr_wd[0];
+                    12'h7A1: tcfg[tselect] <= {csr_wd[6], csr_wd[4:0]};
+                    12'h7A2: tdata2[tselect] <= csr_wd;
                     12'hB00: mcycle   <= csr_wd;
                     12'hB02: minstret <= csr_wd;
                     default: ;
@@ -1056,7 +1093,7 @@ module omnibus_rv64_cpu #(
     typedef enum logic [2:0] { O_NONE, O_DATA, O_FETCH, O_STORE, O_WALK } owner_t;
     owner_t owner;
     logic i_req;
-    assign i_req   = i_ok && is_ram(fpa) && !if_hit;
+    assign i_req   = i_ok && is_ram(fpa) && pmp_i && !pmp_settling && !if_hit;
     assign w_ack   = (owner == O_WALK) && bus_ack;
     assign w_pte   = bus_rdata[{w_addr[4:3], 6'd0} +: 64];
     assign d_pend  = (owner == O_DATA);
@@ -1082,7 +1119,7 @@ module omnibus_rv64_cpu #(
             endcase
             bus_wdata <= (d_kind == K_WRITE) ? vst_line : (d_kind == K_IOW) ? {192'd0, st_wide[63:0]} : amo_lane;
             bus_wstrb <= (d_kind == K_WRITE) ? vst_strb : {24'd0, st_strb[7:0]};
-        end else if (w_req && is_ram(w_addr) && sb_empty && !sb_push) begin
+        end else if (w_req && is_ram(w_addr) && pmp_w && sb_empty && !sb_push) begin
             owner <= O_WALK; bus_req <= 1'b1; bus_kind <= K_LINE; bus_addr <= {w_addr[63:5], 5'd0};
         end else if (i_req && !flush_all && !redirect) begin
             owner <= O_FETCH; bus_req <= 1'b1; bus_kind <= K_LINE; bus_addr <= {fpa[63:5], 5'd0};
