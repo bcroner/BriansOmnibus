@@ -40,17 +40,22 @@ module omnibus_vector_unit (
     logic [5:0]   f6;
     logic [2:0]   f3;
     logic [511:0] vs2, vs1, vd, op1;
-    assign f6      = inst[31:26];
-    assign f3      = inst[14:12];
+    assign f6      = iq[31:26];
+    assign f3      = iq[14:12];
     assign st_data  = vrf[inst[11:7]];
     assign vs1_data = vrf[inst[19:15]];
     assign vs2_data = vrf[inst[24:20]];
 
-    // step 1: latch the operands; step 2: compute into alu_q and alu_m; step 3: write
+    // step 1: latch operands and instruction; step 2: broadcast the scalar, size the slide;
+    // step 3: compute into alu_q and alu_m; step 4: write
     logic [1:0]   step;
+    logic [31:0]  iq;
+    logic [1:0]   sewq;
+    logic [6:0]   vlq;
     logic [63:0]  rs1v, vrf0_mask;
-    logic [511:0] wdata, wmask, alu_q, alu_m;
-    assign alu_done = alu_start && (step == 2'd2);
+    logic [511:0] wdata, wmask, alu_q, alu_m, op1_c;
+    logic [9:0]   slide_c;
+    assign alu_done = alu_start && (step == 2'd3);
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) step <= 2'd0;
         else        step <= (alu_start && !alu_done) ? step + 2'd1 : 2'd0;
@@ -58,16 +63,18 @@ module omnibus_vector_unit (
     always_ff @(posedge clk) begin
         if (alu_start && step == 2'd0) begin
             vs2 <= vs2_data; vs1 <= vs1_data; vd <= st_data; rs1v <= rs1_in; vrf0_mask <= vrf[0][63:0];
+            iq <= inst; sewq <= sew; vlq <= vl;
         end
-        if (step == 2'd1) begin alu_q <= wdata; alu_m <= wmask; end
+        if (step == 2'd1) begin op1 <= op1_c; slide_bits <= slide_c; end
+        if (step == 2'd2) begin alu_q <= wdata; alu_m <= wmask; end
     end
 
     logic [63:0] simm, sc;
     logic        is_vv, is_mv_s_x, to_scalar, is_red, is_mask, is_mul, is_merge, is_ext;
-    assign simm      = {{59{inst[19]}}, inst[19:15]};
+    assign simm      = {{59{iq[19]}}, iq[19:15]};
     logic        is_shift;                                  // shift amounts are unsigned immediates
     assign is_shift  = (f6 == 6'b100101) || (f6 == 6'b101000) || (f6 == 6'b101001);
-    assign sc        = (f3 != 3'b011) ? rs1v : is_shift ? {59'd0, inst[19:15]} : simm;
+    assign sc        = (f3 != 3'b011) ? rs1v : is_shift ? {59'd0, iq[19:15]} : simm;
     assign is_vv     = (f3 == 3'b000) || (f3 == 3'b010);
     assign is_mv_s_x = (f3[2] && f3[1:0] != 2'b00) && (f6 == 6'b010000);     // vmv.s.x, vfmv.s.f
     assign to_scalar = !f3[2] && (f3[1:0] == 2'b01 || f3[1:0] == 2'b10) && (f6 == 6'b010000);   // vmv.x.s, vfmv.f.s write no vector
@@ -75,17 +82,17 @@ module omnibus_vector_unit (
     assign is_mul    = (f3[1:0] == 2'b10) && (f6 == 6'b100101);
     assign is_mask   = (f3[1:0] != 2'b10) && (f6[5:3] == 3'b011);
     assign is_ext    = (f3 == 3'b010) && (f6 == 6'b010010);
-    assign is_merge  = (f6 == 6'b010111) && !inst[25];
+    assign is_merge  = (f6 == 6'b010111) && !iq[25];
 
     // broadcast the scalar / immediate operand
     always_comb begin
-        case (sew)
-            2'd0:    op1 = {64{sc[7:0]}};
-            2'd1:    op1 = {32{sc[15:0]}};
-            2'd2:    op1 = {16{sc[31:0]}};
-            default: op1 = {8{sc}};
+        case (sewq)
+            2'd0:    op1_c = {64{sc[7:0]}};
+            2'd1:    op1_c = {32{sc[15:0]}};
+            2'd2:    op1_c = {16{sc[31:0]}};
+            default: op1_c = {8{sc}};
         endcase
-        if (is_vv) op1 = vs1;
+        if (is_vv) op1_c = vs1;
     end
 
     // slides: the amount is unsigned (rs1 or uimm5)
@@ -93,9 +100,9 @@ module omnibus_vector_unit (
     logic [9:0]   slide_bits;
     logic         slide_big;
     logic [511:0] slid_up, slid_dn, up_keep;
-    assign slide_amt  = (f3 == 3'b011) ? {59'd0, inst[19:15]} : rs1v;
-    assign slide_big  = (slide_amt >= (64'd64 >> sew));
-    assign slide_bits = slide_big ? 10'd512 : ({4'd0, slide_amt[5:0]} << (3 + {1'b0, sew}));
+    assign slide_amt  = (f3 == 3'b011) ? {59'd0, iq[19:15]} : rs1v;
+    assign slide_big  = (slide_amt >= (64'd64 >> sewq));
+    assign slide_c    = slide_big ? 10'd512 : ({4'd0, slide_amt[5:0]} << (3 + {1'b0, sewq}));
     assign slid_up    = vs2 << slide_bits;
     assign slid_dn    = vs2 >> slide_bits;
     assign up_keep    = ~({512{1'b1}} << slide_bits);     // bits below the slide keep vd
@@ -115,12 +122,12 @@ module omnibus_vector_unit (
                 logic [W-1:0] xt;                          // vzext / vsext: rs1 = 2..7, bit 0 = signed
                 if (W > 8) begin : g_x2
                     logic [W-1:0] x2, x4, x8;
-                    assign x2 = {{(W/2){inst[15] & vs2[e*(W/2) + W/2 - 1]}}, vs2[e*(W/2) +: W/2]};
-                    if (W > 16) assign x4 = {{(W - W/4){inst[15] & vs2[e*(W/4) + W/4 - 1]}}, vs2[e*(W/4) +: W/4]};
+                    assign x2 = {{(W/2){iq[15] & vs2[e*(W/2) + W/2 - 1]}}, vs2[e*(W/2) +: W/2]};
+                    if (W > 16) assign x4 = {{(W - W/4){iq[15] & vs2[e*(W/4) + W/4 - 1]}}, vs2[e*(W/4) +: W/4]};
                     else        assign x4 = x2;
-                    if (W > 32) assign x8 = {{(W - W/8){inst[15] & vs2[e*(W/8) + W/8 - 1]}}, vs2[e*(W/8) +: W/8]};
+                    if (W > 32) assign x8 = {{(W - W/8){iq[15] & vs2[e*(W/8) + W/8 - 1]}}, vs2[e*(W/8) +: W/8]};
                     else        assign x8 = x4;
-                    assign xt = (inst[17:16] == 2'b11) ? x2 : (inst[17:16] == 2'b10) ? x4 : x8;
+                    assign xt = (iq[17:16] == 2'b11) ? x2 : (iq[17:16] == 2'b10) ? x4 : x8;
                 end else begin : g_x1
                     assign xt = vs2[e*W +: W];
                 end
@@ -170,7 +177,7 @@ module omnibus_vector_unit (
             always_comb begin
                 // pairs, then pairs of pairs: log2(N) additions deep
                 tree = '0; redsum[s] = '0;
-                for (int k = 0; k < N; k = k + 1) if (k < vl) tree[k*W +: W] = vs2[k*W +: W];
+                for (int k = 0; k < N; k = k + 1) if (k < vlq) tree[k*W +: W] = vs2[k*W +: W];
                 for (int d = 1; d < N; d = d * 2)
                     for (int k = 0; k < N; k = k + 2 * d) tree[k*W +: W] = tree[k*W +: W] + tree[(k + d)*W +: W];
                 redsum[s][W-1:0] = tree[W-1:0] + vs1[W-1:0];
@@ -179,7 +186,7 @@ module omnibus_vector_unit (
     endgenerate
 
     always_comb begin
-        case (sew)
+        case (sewq)
             2'd0:    scalar_out = {{56{vs2[7]}},  vs2[7:0]};
             2'd1:    scalar_out = {{48{vs2[15]}}, vs2[15:0]};
             2'd2:    scalar_out = {{32{vs2[31]}}, vs2[31:0]};
@@ -191,22 +198,22 @@ module omnibus_vector_unit (
     logic [6:0]   act_bytes;
     logic [63:0]  body, elt0;
     always_comb begin
-        act_bytes = vl << sew;                                  // vl <= 512/SEW, so at most 64
+        act_bytes = vlq << sewq;                                  // vlq <= 512/SEW, so at most 64
         for (int k = 0; k < 64; k = k + 1) body[k] = (k < act_bytes);
-        case (sew)
+        case (sewq)
             2'd0:    elt0 = 64'h01;
             2'd1:    elt0 = 64'h03;
             2'd2:    elt0 = 64'h0F;
             default: elt0 = 64'hFF;
         endcase
         wmask = '0;
-        wdata = res[sew];
+        wdata = res[sewq];
         if (is_mask) begin
-            wdata = {448'd0, msk[sew]};
-            for (int k = 0; k < 64; k = k + 1) wmask[k] = (k < vl);
+            wdata = {448'd0, msk[sewq]};
+            for (int k = 0; k < 64; k = k + 1) wmask[k] = (k < vlq);
         end else if (is_red || is_mv_s_x) begin
-            wdata = {448'd0, is_red ? redsum[sew] : rs1v};
-            for (int k = 0; k < 64; k = k + 1) wmask[k*8 +: 8] = {8{elt0[k] && (vl != 7'd0)}};
+            wdata = {448'd0, is_red ? redsum[sewq] : rs1v};
+            for (int k = 0; k < 64; k = k + 1) wmask[k*8 +: 8] = {8{elt0[k] && (vlq != 7'd0)}};
         end else begin
             for (int k = 0; k < 64; k = k + 1) wmask[k*8 +: 8] = {8{body[k]}};
         end
