@@ -9,9 +9,7 @@ authors:
     affiliation: "RZN AI, LLC"
 repository-code: "https://github.com/bcroner/BriansOmnibus"
 url: "https://rznai.com"
-license:
-  - Apache-2.0
-  - GPL-3.0-only
+license: AGPL-3.0-only
 version: "0.2.0"
 date-released: "2026-12-31"
 keywords:

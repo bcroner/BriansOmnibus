@@ -149,10 +149,14 @@ A store to a watched page traps with `mcause` 24 and the guest address in `mtval
 | `tools/` | End-to-end test scripts |
 | `docs/` | Design notes, including plans that are not built |
 
-## Credits
-
-The FPU (`hardware/core/omnibus_fpu.sv`) comes from [BriansRISCV](https://github.com/bcroner/BriansRISCV).
-
 ## License
 
-Dual-licensed under **Apache-2.0 OR GPL-3.0-only** (`LICENSE`). To cite, see `CITATION.cff` (**Brian Edward Croner / RZN AI, LLC**).
+Copyright (C) 2026 Brian Edward Croner / RZN AI, LLC.
+
+BriansOmnibus, hardware and software, is licensed under the **GNU Affero General Public License, version 3 only** (`AGPL-3.0-only`; full text in `LICENSE`). Anyone who distributes a modified version, or lets people use one over a network, must offer them its source under the same license. For commercial silicon IP or proprietary licensing, contact [RZN AI, LLC](https://rznai.com).
+
+The FPU (`hardware/core/omnibus_fpu.sv`) comes from [BriansRISCV](https://github.com/bcroner/BriansRISCV) and the 3SAT/2SAT accelerator (`hardware/boner_cores/`) from [BriansBonerCores](https://github.com/bcroner/BriansBonerCores), both also under the AGPL.
+
+Release v0.1.0 was published under Apache-2.0 OR GPL-3.0-only and stays available under those terms.
+
+To cite this work, see `CITATION.cff`.
