@@ -47,26 +47,27 @@ module omnibus_vector_unit (
     assign vs2_data = vrf[inst[24:20]];
 
     // step 1: latch operands and instruction; step 2: broadcast the scalar, size the slide;
-    // step 3: compute into alu_q and alu_m; step 4: write
-    logic [1:0]   step;
+    // step 3: compute into alu_q and alu_m; step 4: write. Multiplication has one step more, between
+    // the partial products and their sum.
+    logic [2:0]   step;
     logic [31:0]  iq;
     logic [1:0]   sewq;
     logic [6:0]   vlq;
     logic [63:0]  rs1v, vrf0_mask;
     logic [511:0] wdata, wmask, alu_q, alu_m, op1_c;
     logic [9:0]   slide_c;
-    assign alu_done = alu_start && (step == 2'd3);
+    assign alu_done = alu_start && (step == (is_mul ? 3'd4 : 3'd3));
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) step <= 2'd0;
-        else        step <= (alu_start && !alu_done) ? step + 2'd1 : 2'd0;
+        if (!rst_n) step <= 3'd0;
+        else        step <= (alu_start && !alu_done) ? step + 3'd1 : 3'd0;
     end
     always_ff @(posedge clk) begin
-        if (alu_start && step == 2'd0) begin
+        if (alu_start && step == 3'd0) begin
             vs2 <= vs2_data; vs1 <= vs1_data; vd <= st_data; rs1v <= rs1_in; vrf0_mask <= vrf[0][63:0];
             iq <= inst; sewq <= sew; vlq <= vl;
         end
-        if (step == 2'd1) begin op1 <= op1_c; slide_bits <= slide_c; end
-        if (step == 2'd2) begin alu_q <= wdata; alu_m <= wmask; end
+        if (step == 3'd1) begin op1 <= op1_c; slide_bits <= slide_c; end
+        if (step == 3'd2 || step == 3'd3) begin alu_q <= wdata; alu_m <= wmask; end
     end
 
     logic [63:0] simm, sc;
@@ -131,6 +132,13 @@ module omnibus_vector_unit (
                 end else begin : g_x1
                     assign xt = vs2[e*W +: W];
                 end
+                logic [W-1:0]   p_ll;                      // low half x low half
+                logic [W/2-1:0] p_lh, p_hl;                // the crossed halves, as far as they count
+                always_ff @(posedge clk) if (step == 3'd2) begin
+                    p_ll <= W'(a[W/2-1:0]) * W'(b[W/2-1:0]);
+                    p_lh <= a[W/2-1:0] * b[W-1:W/2];
+                    p_hl <= a[W-1:W/2] * b[W/2-1:0];
+                end
                 assign a = vs2[e*W +: W];
                 assign b = op1[e*W +: W];
                 always_comb begin
@@ -145,7 +153,7 @@ module omnibus_vector_unit (
                         default: m = ($signed(a) > $signed(b));
                     endcase
                     r = a + b;
-                    if (is_mul) r = a * b;
+                    if (is_mul) r = p_ll + {p_lh + p_hl, {(W/2){1'b0}}};
                     else if (is_ext) r = xt;
                     else case (f6)
                         6'b000010: r = a - b;

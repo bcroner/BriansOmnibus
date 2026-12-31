@@ -34,6 +34,7 @@ opt_expr
 opt_clean
 tee -o abc.log abc -liberty cells.lib -script speed.abc -constr abc.constr -dont_use *lpflow* -dont_use *probe* -dont_use *dly* -dont_use *_1 -dont_use *_16
 setundef -zero
+hilomap -singleton -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO
 opt_clean -purge
 tee -o stat.txt stat -liberty cells.lib
 write_verilog -noattr -noexpr netlist.v
