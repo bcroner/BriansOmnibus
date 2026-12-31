@@ -1,6 +1,13 @@
 #pragma once
 #include "hotkey_daemon.hpp"
 #include <cstdint>
+#include <functional>
+#include <utility>
+#if defined(__linux__)
+#include <cerrno>
+#include <linux/input.h>
+#include <unistd.h>
+#endif
 
 namespace omnibus::hypervisor {
 
@@ -18,8 +25,12 @@ struct DrmAtomicCommit {
     int      fb_dmabuf_fd;
     uint32_t width;
     uint32_t height;
-    bool     committed;
+    bool     committed;          // a sink accepted it
 };
+
+// Puts a buffer on a display plane; returns whether it did. This repository has no DRM/KMS sink:
+// without one attached, commits are recorded and `committed` stays false.
+using PlaneSink = std::function<bool(const DrmAtomicCommit&)>;
 
 class DrmWaylandBackend {
 public:
@@ -29,7 +40,7 @@ public:
     OSTabSwitcher& switcher() noexcept { return switcher_; }
     [[nodiscard]] const OSTabSwitcher& switcher() const noexcept { return switcher_; }
 
-    bool ingest_evdev_packet(const RawEvdevPacket& pkt) noexcept {
+    bool ingest_evdev_packet(const RawEvdevPacket& pkt) {
         if (pkt.type != 0x01 || pkt.value == 2) return false;
         GuestOS before = switcher_.current().os;
         bool consumed = daemon_.process_key_event({pkt.code, pkt.value == 1});
@@ -37,9 +48,26 @@ public:
         return consumed;
     }
 
-    DrmAtomicCommit commit_active_plane() noexcept {
+    void set_sink(PlaneSink sink) { sink_ = std::move(sink); }
+
+#if defined(__linux__)
+    // Feeds every waiting event from /dev/input/event* to the hotkeys. Returns the number of events
+    // read; 0 at end of file or when a non-blocking descriptor has nothing.
+    size_t pump_evdev(int fd) {
+        input_event ev[64];
+        ssize_t n;
+        do n = ::read(fd, ev, sizeof ev); while (n < 0 && errno == EINTR);
+        size_t count = n > 0 ? static_cast<size_t>(n) / sizeof(input_event) : 0;
+        for (size_t i = 0; i < count; ++i)
+            ingest_evdev_packet({static_cast<uint64_t>(ev[i].input_event_sec), static_cast<uint64_t>(ev[i].input_event_usec), ev[i].type, ev[i].code, ev[i].value});
+        return count;
+    }
+#endif
+
+    DrmAtomicCommit commit_active_plane() {
         const auto& surf = switcher_.current();
-        last_commit_ = {crtc_id_, plane_id_, surf.dmabuf_fd, surf.width, surf.height, true};
+        last_commit_ = {crtc_id_, plane_id_, surf.dmabuf_fd, surf.width, surf.height, false};
+        last_commit_.committed = sink_ && surf.dmabuf_fd >= 0 && sink_(last_commit_);
         commit_count_++;
         return last_commit_;
     }
@@ -54,6 +82,7 @@ private:
     CompositorHotkeyDaemon daemon_;
     DrmAtomicCommit        last_commit_{};
     uint64_t               commit_count_ = 0;
+    PlaneSink              sink_;
 };
 
 } // namespace omnibus::hypervisor

@@ -22,11 +22,15 @@ extern "C" {
      (1ULL << 23))  /* Store/AMO guest-page fault */
 
 #define OMNIBUS_MIDELEG_HYPERVISOR_MASK \
-    ((1ULL << 2)  | /* VS-mode software interrupt */ \
+    ((1ULL << 1)  | /* Supervisor software interrupt */ \
+     (1ULL << 2)  | /* VS-mode software interrupt */ \
+     (1ULL << 5)  | /* Supervisor timer interrupt */ \
      (1ULL << 6)  | /* VS-mode timer interrupt */ \
+     (1ULL << 9)  | /* Supervisor external interrupt */ \
      (1ULL << 10) | /* VS-mode external interrupt */ \
      (1ULL << 12))  /* Supervisor guest external interrupt */
 
+/* opensbi_entry.S reads these fields by offset; the last 8 bytes of its 64-byte slot are its own. */
 typedef struct {
     uint32_t hart_id;
     uint64_t csr_mem_mode;

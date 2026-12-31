@@ -1,33 +1,24 @@
 add_library(omnibus_hypervisor INTERFACE)
-target_include_directories(omnibus_hypervisor INTERFACE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/compositor
-    ${CMAKE_CURRENT_SOURCE_DIR}/apple_smc
-    ${CMAKE_CURRENT_SOURCE_DIR}/edk2_riscv
-)
+target_include_directories(omnibus_hypervisor INTERFACE . compositor apple_smc edk2_riscv)
+target_link_libraries(omnibus_hypervisor INTERFACE omnibus_common omnibus_lifter)
 
-add_executable(omnibusd omnibusd.cpp)
-target_link_libraries(omnibusd PRIVATE omnibus_hypervisor omnibus_lifter)
+foreach(t omnibusd omnibus_tui)
+    add_executable(${t} ${t}.cpp)
+    target_link_libraries(${t} PRIVATE omnibus_hypervisor)
+endforeach()
 
-add_executable(omnibus_tui omnibus_tui.cpp)
-target_link_libraries(omnibus_tui PRIVATE omnibus_hypervisor omnibus_lifter)
-
-add_executable(kvm_runner_test kvm_runner_test.cpp)
-target_link_libraries(kvm_runner_test PRIVATE omnibus_hypervisor omnibus_lifter)
-
-add_executable(linux_kvm_test linux_kvm_test.cpp)
-target_link_libraries(linux_kvm_test PRIVATE omnibus_hypervisor omnibus_lifter)
-
-add_executable(tab_switcher_test compositor/tab_switcher_test.cpp)
-target_link_libraries(tab_switcher_test PRIVATE omnibus_hypervisor)
-add_executable(hotkey_daemon_test compositor/hotkey_daemon_test.cpp)
-target_link_libraries(hotkey_daemon_test PRIVATE omnibus_hypervisor)
-add_executable(drm_backend_test compositor/drm_backend_test.cpp)
-target_link_libraries(drm_backend_test PRIVATE omnibus_hypervisor)
-add_executable(applesmc_test apple_smc/applesmc_test.cpp)
-target_link_libraries(applesmc_test PRIVATE omnibus_hypervisor)
-add_executable(igdc_snapshot_test edk2_riscv/igdc_snapshot_test.cpp)
-target_link_libraries(igdc_snapshot_test PRIVATE omnibus_hypervisor)
-
-add_executable(opensbi_platform_test edk2_riscv/opensbi_platform_test.cpp edk2_riscv/opensbi_platform.c)
-target_link_libraries(opensbi_platform_test PRIVATE omnibus_hypervisor)
+foreach(t kvm_runner_test linux_kvm_test launcher_test compositor/tab_switcher_test compositor/hotkey_daemon_test
+          compositor/drm_backend_test apple_smc/applesmc_test edk2_riscv/igdc_snapshot_test edk2_riscv/opensbi_platform_test)
+    get_filename_component(n ${t} NAME)
+    add_executable(${n} ${t}.cpp)
+    target_link_libraries(${n} PRIVATE omnibus_hypervisor)
+    string(REPLACE "_test" "" short ${n})
+    add_test(NAME ${short} COMMAND ${n})
+endforeach()
+target_sources(opensbi_platform_test PRIVATE edk2_riscv/opensbi_platform.c)
+set_tests_properties(linux_kvm PROPERTIES SKIP_RETURN_CODE 77)
+add_test(NAME tui COMMAND omnibus_tui --snapshot-frame)
+add_test(NAME daemon COMMAND omnibusd --status)
+add_test(NAME firmware.qemu COMMAND ${CMAKE_SOURCE_DIR}/tools/e2e.sh firmware)
+set_tests_properties(firmware.qemu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+    ENVIRONMENT "OMNIBUS_WORK=${CMAKE_BINARY_DIR}/e2e;OMNIBUS_REQUIRE=$<BOOL:${OMNIBUS_REQUIRE_ALL_TESTS}>")

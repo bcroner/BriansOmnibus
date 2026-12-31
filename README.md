@@ -1,159 +1,162 @@
 # BriansOmnibus
 
-**Unified Multi-ISA RISC-V (`RV64GC` + `RVV 1.0` + `H`-Extension) Hardware & Software Architecture**
+A RISC-V processor and a binary translator designed together, so that x86-64 and ARM64 programs run well on RISC-V.
 
-`BriansOmnibus` is a full-stack hardware/software co-design repository enabling a 4-core SMP pipelined RISC-V processor and System-on-Chip (`omnibus_quad_cluster.sv` / `omnibus_soc.sv`) to accelerate `x86_64` and `ARM64` (AArch64) execution at the silicon level. It runs **Linux**, **Windows 11 Pro**, and **macOS (XNU)** concurrently over a shared Linux KVM/`io_uring` and `virtio` DMA-BUF fabric with instant `Super+Tab` zero-copy framebuffer switching.
-
----
-
-## System Architecture
+Translated x86 and ARM code is slow on ordinary RISC-V for two reasons: RISC-V has no condition flags, and its memory ordering is weaker than x86's. BriansOmnibus puts both in hardware (**X-Omnibus**: one-instruction x86/ARM flags, and a switch to x86 total store order) and has a translator that uses them.
 
 ```mermaid
-flowchart TB
-    subgraph GuestOS["Concurrent Guest Environments (Zero-Copy Framebuffers)"]
-        LIN["Hart 0: Linux (Native RV64GC)"]
-        WIN["Hart 1: Windows 11 Pro (x86_64 / ARM64 + EDK II + swtpm)"]
-        MAC["Hart 2: macOS XNU (ARM64 + Virtual AppleSMC)"]
-        WRK["Hart 3: Dynamic JIT & IGDC Snapshot Worker"]
+flowchart LR
+    subgraph Host["Build machine"]
+        PE["Windows .exe / .dll<br/>(x86-64)"] --> LIFT
+        MO["macOS Mach-O<br/>(ARM64)"] --> LIFT
+        LIFT["omnibus_lift<br/>translator"]
     end
-
-    subgraph Hypervisor["Hypervisor, Firmware & Telemetry (hypervisor/)"]
-        OMNIBUSD["omnibusd CLI Daemon (--boot-all / --switch-os / --snapshot)"]
-        TUI["omnibus_tui Live Telemetry Dashboard"]
-        KVM["LinuxKvmIoctlBackend + KvmIoUringRunner (/dev/kvm + io_uring)"]
-        DRM["DrmWaylandBackend (evdev Super+Tab -> DRM/KMS Plane Flip)"]
-        IGDC["IgdcSnapshotCompressor (Lossless VM RAM Snapshots)"]
-        FW["OpenSBI Zero-Stage M-Mode Firmware (omnibus_fw.elf + omnibus_board.dtb)"]
+    subgraph SoC["omnibus_soc.sv"]
+        subgraph CL["omnibus_quad_cluster.sv: 4 harts, coherent L1s"]
+            CPU["omnibus_rv64_cpu.sv<br/>RV64IMAFD + vectors<br/>+ X-Omnibus flags + TSO"]
+        end
+        DEV["UART, timers, SMC trap unit,<br/>BriansBonerCores accelerator"]
     end
-
-    subgraph Compiler["AOT / JIT Binary Translation Engine (compiler/)"]
-        CLI["omnibus_lift CLI (PE/COFF & Mach-O -> RV64GC + RVV 1.0)"]
-        LOAD["UniversalBinaryLoader (PE/COFF & Mach-O 64)"]
-        LIFT["MultiISALifter + MultiISAVectorLifter (AVX2 / NEON -> RVV 1.0)"]
-        JIT["DynamicJITCache (4KB Page-Indexed + SMC Invalidation)"]
-    end
-
-    subgraph Silicon["BriansOmnibus 4-Core Multi-ISA RISC-V SoC (hardware/)"]
-        SMP["omnibus_quad_cluster.sv (4-Core SMP + MOESI Snoop)"]
-        SOC["omnibus_soc.sv (Unified Bus + MMIO Decoder)"]
-        CPU["omnibus_rv64_cpu.sv (5-Stage Pipeline + Forwarding)"]
-        DEC["omnibus_decoder.sv (RV64 + Custom-0 X-Omnibus)"]
-        EXT["omnibus_isa_ext.sv (CSR 0x7C0 TSO + CSR 0x7C1 Flags)"]
-        VEC["omnibus_vector_bridge.sv (AVX2 / NEON -> 512b RVV 1.0)"]
-        MMU["omnibus_mmu.sv (Two-Stage TLB + Hardware SMC Write-Trap)"]
-    end
-
-    LIN & WIN & MAC & WRK --> DRM
-    WIN & MAC --> CLI --> LOAD --> LIFT --> JIT
-    OMNIBUSD & TUI --> KVM & DRM & IGDC & JIT
-    FW --> SMP
-    KVM <--> SOC
-    SMP --> CPU & MMU
-    SOC --> CPU & MMU
-    CPU --> DEC & EXT & VEC
-    MMU -- "SMC IRQ (0x7C0)" --> KVM
+    LIFT -- "X-Omnibus code" --> CL
+    LIFT -- "--portable: plain RV64GCV" --> Q["QEMU or any<br/>RV64GCV machine"]
+    CL --- DEV
 ```
 
----
+## Status
 
-## Live Telemetry Console (`omnibus_tui`)
+What works, checked by CI on every push:
 
-```text
-+=============================================================================+
+- **Real programs, end to end.** 50 C functions are compiled into a Windows x86-64 DLL (MinGW GCC) and a macOS ARM64 dylib (Clang), translated, and run. Every result and every byte of memory matches the same source compiled natively. This is repeated at `-O0` to `-O3` and `-Os`, and for x86 with SSE4.1 and AVX2.
+- **On the processor itself.** All 50 also run on the SoC RTL in simulation, with the same results.
+- **The core** passes the official riscv-tests for RV64I, M, A, F and D and the machine-mode tests that apply, with fixed and random memory delays.
+- **Floating point is IEEE 754**, single and double, scalar and vector, with all rounding modes, subnormals and exception flags. Random programs covering every operation give the same results and flags on the RTL and on QEMU, as do random integer vector programs.
+- **Total store order is real.** In a two-hart litmus test, stores are seen out of order with `CSR 0x7C0 = 0` and never with `CSR 0x7C0 = 1`.
+- **Self-modifying code** traps before the store happens, so a translation can be dropped in time.
+- **One firmware image** boots all four harts on QEMU's `virt` machine and on the RTL.
 
-|        BRIANSOMNIBUS MULTI-ISA RISC-V HYPERVISOR TELEMETRY CONSOLE          |
-+=============================================================================+
+What the hardware buys: cycles spent in translated code on the RTL, 37 integer functions, 4 rounds each.
 
-| HART | WORKLOAD               | ACTIVE ISA   | CSR 0x7C0 (TSO) | RVV VLEN   |
-+------+------------------------+--------------+-----------------+------------+
+| Guest | X-Omnibus | Portable RV64 | Saved |
+| :--- | ---: | ---: | ---: |
+| x86-64 | 251,643 | 331,799 (340,808 with the fences x86 ordering needs) | 24% (26%) |
+| ARM64 | 322,872 | 425,064 | 24% |
 
-|  0   | Linux RV64 Host        | RV64GC+RVV   | 0 (Weak RVWMO)  | 512-bit    |
-|  1   | Windows 11 Pro         | x86_64->RV64 | 1 (Strict x86)  | 512-bit    |
-|  2   | macOS (XNU Guest)      | ARM64->RV64  | 0 (Weak RVWMO)  | 512-bit    |
-|  3   | JIT / IGDC Worker      | RV64GC+RVV   | 0 (Weak RVWMO)  | 512-bit    |
-+------+------------------------+--------------+-----------------+------------+
+Both columns merge compare-and-branch pairs. Without that (`--no-fuse`) the x86 saving is 41%. These are small functions on a simple core with a 2-cycle memory model; they show the effect of the instructions, not the speed of a product.
 
-| ACTIVE DISPLAY SURFACE (Super+Tab / Super+F1..F3):                          |
-|   OS: Windows 11 Pro           | DMA-BUF FD: 11   | RES: 3840x2160          |
-+-----------------------------------------------------------------------------+
+### What it does not do
 
-| JIT & MMU TELEMETRY:                                                        |
-|   Cached Blocks: 2      | Cache Hits: 2        | SMC Page Traps: 0          |
-+=============================================================================+
-```
+- **It does not run Windows or macOS on the RISC-V core.** `omnibus_lift` translates user-level code from one image. Imported functions, system calls, exceptions and threads are not provided. An operating system needs a complete emulated PC, which `omnibusd` starts with QEMU.
+- The core is machine-mode only: no S-mode, page tables, hypervisor extension or compressed instructions, so it does not boot Linux. [BriansRISCV](https://github.com/bcroner/BriansRISCV) does.
+- The translator covers the instructions compilers commonly emit, not all of x86 or ARM. Anything else is reported by address and stops the build (see below). Jump tables are not followed: the translator points out such jumps, and one that leaves the translated code stops at `EBREAK`. Compile with `-fno-jump-tables` to avoid them.
+- x86's AF flag, x87, MMX, AVX-512, segment registers and 8/16-bit locked operations are not supported; on ARM, V12-V15 are not. Floating-point NaN sign bits can differ from real hardware.
+- Vector support is the subset the translator emits (LMUL = 1, no masked operations, no half precision, no widening floating point), not the whole V extension.
+- The FPU computes everything except divide and square root in one long combinational step. That is fine for simulation, but a real chip would have to pipeline it, so floating-point cycle counts here are optimistic.
+- Nothing has been taped out. CI runs Yosys on four blocks only; the whole core has not been through synthesis or place and route.
+- No DRM/KMS display output: the surface switcher keeps track of which guest is in front and hands the buffer to a sink you attach.
 
----
+## Build
 
-## Custom Hardware CSR & MMIO Map
-
-| Address / Range | Name | Description |
-| :--- | :--- | :--- |
-| **`CSR 0x7C0`** | `OMNIBUS_MEM_MODE` | Hardware memory-ordering toggle (`0` = RVWMO for RV64/ARM64, `1` = Total Store Ordering for `x86_64`) |
-| **`CSR 0x7C1`** | `OMNIBUS_FLAGS` | Single-cycle hardware shadow status register (`[3]=OF/V`, `[2]=CF/C`, `[1]=ZF/Z`, `[0]=SF/N`) |
-| **`Opcode 0x0B`** | `X-Omnibus Custom-0` | Executes 64-bit ALU arithmetic while atomically latching `x86` `EFLAGS` / `ARM` `NZCV` bits |
-| **`0x1000_0000`** | `MMIO_UART0` | NS16550A early serial console (`115200` baud) for M-mode and Linux earlycon output |
-| **`0x2000_0000`** | `MMIO_MMU_SMC_TRAP` | Hardware Two-Stage MMU self-modifying code write-trap status & faulting GPA aperture |
-| **`0x3000_0000`** | `MMIO_APPLESMC` | Memory-mapped Virtual `AppleSMC` (`REV `, `OSK0`, `OSK1`) and DeviceTree bridge for XNU |
-| **`0x3000_1000`** | `MMIO_VIRTIO` | Unified `virtio-gpu` DMA-BUF, `virtio-blk`, and `virtio-net` MMIO doorbell window |
-
----
-
-## Complete 25-Target Verification Matrix
-
-### 1. Silicon & RTL Simulation (`hardware/` — Verilator + Yosys RTL-to-GDSII)
-* `tb_omnibus_isa_ext` — Verifies dynamic `CSR 0x7C0` TSO switching and `CSR 0x7C1` shadow flag capture.
-* `tb_vector_bridge` — Verifies 256-bit `AVX2` (`YMM0–15`) and 128-bit `ARM NEON` (`V0–31`) register mapping onto 512-bit `RVV 1.0`.
-* `tb_rv64_core` — Verifies unified core execution combining scalar ALU, ISA extensions, and vector register file.
-* `tb_decoder` — Verifies RV64GC, CSR, and `Custom-0` (`0x0B`) instruction decoding.
-* `tb_rv64_cpu` — Verifies 5-stage pipelined execution (`IF -> ID -> EX -> MEM -> WB`) with EX/MEM data forwarding.
-* `tb_mmu` — Verifies Two-Stage TLB (`GVA -> GPA -> HPA`) translation and hardware self-modifying code (`SMC`) write traps.
-* `tb_soc` — Verifies top-level SoC integration (`omnibus_rv64_cpu` + `omnibus_mmu` + `AppleSMC`/`VirtIO` MMIO decoding).
-* `tb_quad_cluster` — Verifies 4-core SMP retirement, MOESI L1 snoop invalidation mask, and cross-core SMC IRQs.
-
-### 2. Multi-ISA Compiler & Dynamic JIT (`compiler/` — C++20)
-* `omnibus_lift` (`--self-test` / CLI) — Translates Windows `PE/COFF` & macOS `Mach-O` binaries into native `RV64GC` + `RVV 1.0` images.
-* `lifter_test` — Verifies `x86_64` and `ARM64` scalar instruction lifting into native `RV64GC` machine code.
-* `vector_lifter_test` — Verifies `AVX2` (`VADDPS`/`VMOVAPS`) and `ARM NEON` (`FADD.4S`) SIMD lifting into `RVV 1.0` (`vfadd.vv`).
-* `binary_loader_test` — Verifies Windows `PE/COFF` (`MZ`/`PE`) and macOS `Mach-O 64` executable header parsing.
-* `jit_cache_test` — Verifies 4KB page-indexed translation caching and hardware SMC trap eviction.
-
-### 3. Hypervisor, Bare-Metal Firmware & Compositor (`hypervisor/` — C17 / C++20 / RISC-V ASM)
-* `omnibusd` (`--self-test` / `--boot-all` / `--switch-os` / `--snapshot` / `--benchmark-jit`) — Unified hypervisor CLI control daemon.
-* `omnibus_tui` (`--snapshot-frame` / `--interactive`) — Live per-hart ISA, `CSR 0x7C0`, JIT, and DMA-BUF telemetry dashboard.
-* `kvm_runner_test` — Verifies `/dev/kvm` vCPU exit handling (`KVM_EXIT_MMIO`, `OmnibusSmcIrq`) and `io_uring` SQE/CQE loops.
-* `linux_kvm_test` — Verifies Linux `/dev/kvm` `ioctl` & `io_uring_setup` lifecycle with macOS dry-run fallback.
-* `tab_switcher_test` — Verifies zero-copy `virtio-gpu` DMA-BUF surface switching across Linux, Windows 11 Pro, and macOS.
-* `hotkey_daemon_test` — Verifies `Super+Tab` and `Super+F1/F2/F3` hotkey interception.
-* `drm_backend_test` — Verifies Linux `/dev/input/event*` (`evdev`) packet ingestion and DRM/KMS atomic plane commits.
-* `applesmc_test` — Verifies XNU `AppleSMC` key emulation and DeviceTree overlay generation.
-* `igdc_snapshot_test` — Verifies lossless `IGDC` (`BriansDB`) VM memory snapshot compression and restoration.
-* `opensbi_platform_test` — Verifies M-mode `CSR 0x7C0` initialization and `H`-extension trap delegation (`medeleg`/`mideleg`).
-* `build_riscv_payload.sh` — Cross-compiles bare-metal `omnibus_fw.elf` (`riscv64-linux-gnu-gcc`) and `omnibus_board.dtb` (`dtc`).
-* `verify_qemu_boot.sh` — Boots `omnibus_fw.elf` + `omnibus_board.dtb` on a 4-core `qemu-system-riscv64` machine and verifies UART boot telemetry.
-
----
-
-## Build, Cross-Compile & QEMU Boot
+Needs CMake 3.20, a C++20 compiler and Verilator 5 (or `-DOMNIBUS_ENABLE_VERILATOR=OFF`).
 
 ```bash
-# 1. Build all C/C++20 tools & Verilator RTL testbenches
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON
-cmake --build . -j$(nproc)
-cd ..
-
-# 2. Cross-compile bare-metal RISC-V M-mode firmware & Device Tree Blob
-./hypervisor/edk2_riscv/build_riscv_payload.sh ./build/riscv_payload
-
-# 3. Boot 4-core SMP RISC-V firmware under QEMU
-./hypervisor/edk2_riscv/verify_qemu_boot.sh ./build/riscv_payload
-
-# 4. Launch interactive telemetry dashboard
-./build/hypervisor/omnibus_tui --interactive
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
----
+Tests whose cross tools are missing are reported as skipped. The full set needs `riscv64-unknown-elf-gcc`, `riscv64-linux-gnu-gcc`, `x86_64-w64-mingw32-gcc`, `clang`, `ld64.lld`, `qemu-riscv64`, `qemu-system-riscv64` and `dtc`; `.devcontainer/` has them all. To add the riscv-tests, configure with `-DRISCV_TESTS_DIR=<checkout>`.
 
-## License & Citation
+## Use
 
-Dual-licensed under **Apache-2.0 OR GPL-3.0-only** (`LICENSE`). See `CITATION.cff` for academic and engineering citation metadata (**Brian Edward Croner / RZN AI, LLC**).
+**Translate a function and run it:**
+
+```bash
+build/compiler/omnibus_lift mylib.dll --portable --elf out.elf --call gcd --args 1071,462
+qemu-riscv64 -cpu rv64,v=true,vlen=512 out.elf; echo $?      # low byte of the result
+```
+
+`--bin` and `--header` write a flat image and a table of its functions for linking into your own program; `compiler/tests/driver.c` shows how. Without `--portable` the output uses X-Omnibus and needs this core.
+
+If something cannot be translated, nothing is written and the reason is printed:
+
+```text
+  0x80401007: unsupported x86-64 instruction: f a2
+error: 1 problem(s); nothing written (see --allow-unsupported)
+```
+
+**Run a bare-metal ELF on the SoC RTL:**
+
+```bash
+build/hardware/omnibus_sim program.elf --stats          # --trace prints every retired instruction
+```
+
+`hardware/sim/sw/` has the start-up code, linker script and examples.
+
+**The daemon:**
+
+```bash
+build/hypervisor/omnibusd --status                      # KVM, io_uring, which guests are ready
+build/hypervisor/omnibusd --boot win11 --dry-run        # print the QEMU and TPM commands
+build/hypervisor/omnibusd --snapshot ram.bin ram.igdc   # and --restore
+```
+
+`--boot linux` starts RISC-V Linux and `--boot win11` starts Windows 11 on an emulated PC, from files you supply (listed in `hypervisor/guest_launcher.hpp`). macOS is not started from here.
+
+## X-Omnibus
+
+Custom-0 (`0x0B`), R-type. Results are zero-extended from the operand size.
+
+| funct3 | Operation |
+| :--- | :--- |
+| 0, 1 | `ADD.F`, `SUB.F` |
+| 2, 3, 4 | `AND.F`, `OR.F`, `XOR.F` |
+| 5 | `SETcc rd`: 1 if the condition in the rs2 field holds. 0-15 are x86 condition codes, 16-31 are 16 + the ARM condition |
+
+| funct7 | Meaning |
+| :--- | :--- |
+| `[1:0]` | operand size: 0 = 64, 1 = 32, 2 = 16, 3 = 8 bits |
+| `[2]` | use the carry (ADC, SBB) |
+| `[3]` | ARM carry rule: C = no borrow |
+| `[4]` | leave CF alone (INC, DEC) |
+
+| CSR | Meaning |
+| :--- | :--- |
+| `0x7C0` | bit 0: 0 = RVWMO, 1 = total store order |
+| `0x7C1` | flags: `[0]` SF/N, `[1]` ZF/Z, `[2]` CF/C, `[3]` OF/V, `[4]` PF |
+
+A store to a watched page traps with `mcause` 24 and the guest address in `mtval`.
+
+## Memory map
+
+| Address | Device |
+| :--- | :--- |
+| `0x0010_0000` | Test finisher |
+| `0x0200_0000` | CLINT: software interrupts and timers |
+| `0x1000_0000` | UART |
+| `0x2000_0000` | SMC trap unit and page-watch table (registers listed in `omnibus_soc.sv`) |
+| `0x3000_0000` | AppleSMC window, answered by the host side |
+| `0x3000_1000` | VirtIO window, answered by the host side |
+| `0x3000_2000` | BriansBonerCores 3SAT/2SAT accelerator |
+| `0x8000_0000` | RAM |
+
+## Layout
+
+| Path | Contents |
+| :--- | :--- |
+| `hardware/` | RTL, simulator, bare-metal tests |
+| `compiler/` | Loader, x86-64 and ARM64 front ends, RV64 assembler, translation cache |
+| `hypervisor/` | Firmware, KVM and io_uring code, guest launcher, snapshots, surface switching |
+| `tools/` | End-to-end test scripts |
+| `docs/` | Design notes, including plans that are not built |
+
+## License
+
+Copyright (C) 2026 Brian Edward Croner / RZN AI, LLC.
+
+BriansOmnibus, hardware and software, is licensed under the **GNU Affero General Public License, version 3 only** (`AGPL-3.0-only`; full text in `LICENSE`). Anyone who distributes a modified version, or lets people use one over a network, must offer them its source under the same license. For commercial silicon IP or proprietary licensing, contact [RZN AI, LLC](https://rznai.com).
+
+The FPU (`hardware/core/omnibus_fpu.sv`) comes from [BriansRISCV](https://github.com/bcroner/BriansRISCV) and the 3SAT/2SAT accelerator (`hardware/boner_cores/`) from [BriansBonerCores](https://github.com/bcroner/BriansBonerCores), both also under the AGPL.
+
+Release v0.1.0 was published under Apache-2.0 OR GPL-3.0-only and stays available under those terms.
+
+To cite this work, see `CITATION.cff`.

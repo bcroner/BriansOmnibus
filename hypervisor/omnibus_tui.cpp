@@ -1,11 +1,7 @@
-#include "igdc_vm_snapshot.hpp"
-#include "linux_kvm_backend.hpp"
+#include "kvm_runner.hpp"
 #include <array>
-#include <cassert>
 #include <cstdint>
-#include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -14,6 +10,7 @@ using namespace omnibus::hypervisor;
 
 namespace {
 
+// How the firmware assigns the harts (opensbi_platform.c). This is the plan, not a measurement.
 struct HartTelemetry {
     uint32_t         hart_id;
     std::string_view workload;
@@ -22,94 +19,70 @@ struct HartTelemetry {
     uint32_t         rvv_vlen;
 };
 
-std::string render_dashboard(
-    const std::array<HartTelemetry, 4>& harts,
-    const DrmWaylandBackend& compositor,
-    const DynamicJITCache& jit,
-    uint64_t jit_hits,
-    uint64_t smc_evictions)
-{
-    std::ostringstream out;
-    out << "+=============================================================================+\n"
-        << "|        BRIANSOMNIBUS MULTI-ISA RISC-V HYPERVISOR TELEMETRY CONSOLE          |\n"
-        << "+=============================================================================+\n"
-        << "| HART | WORKLOAD               | ACTIVE ISA   | CSR 0x7C0 (TSO) | RVV VLEN   |\n"
-        << "+------+------------------------+--------------+-----------------+------------+\n";
-
-    for (const auto& h : harts) {
-        out << "|  " << h.hart_id << "   | "
-            << std::left << std::setw(22) << h.workload << " | "
-            << std::setw(12) << h.active_isa << " | "
-            << std::setw(15) << (h.tso_enabled ? "1 (Strict x86)" : "0 (Weak RVWMO)") << " | "
-            << std::setw(10) << (std::to_string(h.rvv_vlen) + "-bit") << " |\n";
-    }
-
+std::string render_dashboard(const std::array<HartTelemetry, 4>& harts, const DrmWaylandBackend& compositor,
+                             const DynamicJITCache& jit, const KvmIoUringRunner& runner) {
+    constexpr size_t kWidth = 77;
+    std::string out;
+    auto rule = [&](char c) { out += '+' + std::string(kWidth, c) + "+\n"; };
+    auto row = [&](std::string text) { text.resize(kWidth, ' '); out += '|' + text + "|\n"; };
+    auto cell = [](std::string_view v, size_t w) { std::string s(v); s.resize(w, ' '); return s; };
+    rule('=');
+    row(" BRIANSOMNIBUS: hart plan and translation cache (no virtual machines involved)");
+    rule('=');
+    row(" HART | WORKLOAD       | GUEST CODE     | CSR 0x7C0 (memory order) | VLEN");
+    rule('-');
+    for (const auto& h : harts)
+        row("  " + std::to_string(h.hart_id) + "   | " + cell(h.workload, 14) + " | " + cell(h.active_isa, 14) + " | " +
+            cell(h.tso_enabled ? "1 (total store order)" : "0 (RVWMO)", 24) + " | " + std::to_string(h.rvv_vlen));
+    rule('-');
     const auto& surf = compositor.switcher().current();
-    out << "+------+------------------------+--------------+-----------------+------------+\n"
-        << "| ACTIVE DISPLAY SURFACE (Super+Tab / Super+F1..F3):                          |\n"
-        << "|   OS: " << std::left << std::setw(24) << surf.label
-        << " | DMA-BUF FD: " << std::setw(4) << surf.dmabuf_fd
-        << " | RES: " << surf.width << "x" << surf.height << "   |\n"
-        << "+-----------------------------------------------------------------------------+\n"
-        << "| JIT & MMU TELEMETRY:                                                        |\n"
-        << "|   Cached Blocks: " << std::setw(6) << jit.size()
-        << " | Cache Hits: " << std::setw(8) << jit_hits
-        << " | SMC Page Traps: " << std::setw(6) << smc_evictions << " |\n"
-        << "+=============================================================================+\n";
-    return out.str();
+    row(" Surface: " + std::string(surf.label) + ", " + std::to_string(surf.width) + "x" + std::to_string(surf.height) +
+        (surf.dmabuf_fd < 0 ? " (nothing attached)" : ""));
+    row(" Translated blocks: " + std::to_string(jit.size()) + "   cache hits: " + std::to_string(jit.hits()) +
+        "   misses: " + std::to_string(jit.misses()) + "   dropped by SMC traps: " + std::to_string(runner.smc_evictions()));
+    rule('=');
+    return out;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    bool interactive = (argc > 1 && std::string_view(argv[1]) == "--interactive");
-
+    bool interactive = argc > 1 && std::string_view(argv[1]) == "--interactive";
+    if (argc > 1 && !interactive && std::string_view(argv[1]) != "--snapshot-frame") {
+        std::cerr << "Usage: omnibus_tui [--snapshot-frame | --interactive]\n";
+        return 2;
+    }
     DynamicJITCache   jit;
+    VirtualAppleSMC   smc;
     DrmWaylandBackend compositor(/*crtc_id=*/31, /*plane_id=*/42);
-    compositor.switcher().attach_virtio_gpu_dmabuf(GuestOS::LinuxHost, 10, 3840, 2160);
-    compositor.switcher().attach_virtio_gpu_dmabuf(GuestOS::Windows11, 11, 3840, 2160);
-    compositor.switcher().attach_virtio_gpu_dmabuf(GuestOS::MacOS,     12, 3840, 2160);
+    KvmIoUringRunner  runner(jit, smc, compositor);
 
-    std::array<HartTelemetry, 4> harts{{
-        {0, "Linux RV64 Host",    "RV64GC+RVV",   false, 512},
-        {1, "Windows 11 Pro",     "x86_64->RV64", true,  512},
-        {2, "macOS (XNU Guest)",  "ARM64->RV64",  false, 512},
-        {3, "JIT / IGDC Worker",  "RV64GC+RVV",   false, 512}
+    constexpr std::array<HartTelemetry, 4> harts{{
+        {0, "Linux",             "RV64",         false, 512},
+        {1, "x86-64 guests",     "x86_64->RV64", true,  512},
+        {2, "ARM64 guests",      "ARM64->RV64",  false, 512},
+        {3, "Translator",        "RV64",         false, 512}
     }};
-
     constexpr std::array<uint8_t, 4> x86_fn = {0x48, 0x01, 0xD8, 0xC3};
     constexpr std::array<uint8_t, 8> arm_fn = {0x00, 0x00, 0x01, 0xAB, 0xC0, 0x03, 0x5F, 0xD6};
-    (void)jit.lookup_or_translate(SourceISA::X86_64, 0x104000ULL, x86_fn);
-    (void)jit.lookup_or_translate(SourceISA::ARM64,  0x208000ULL, arm_fn);
-
-    uint64_t hits = 2;
-    uint64_t smc_traps = 0;
-
+    auto run_blocks = [&] {
+        (void)jit.lookup_or_translate(SourceISA::X86_64, 0x104000ULL, x86_fn);
+        (void)jit.lookup_or_translate(SourceISA::ARM64, 0x208000ULL, arm_fn);
+    };
+    run_blocks();
     if (!interactive) {
-        // Default / --snapshot-frame mode: cycle once to Windows 11 Pro and verify rendered frame
-        compositor.ingest_evdev_packet({0, 10, 0x01, KEY_LEFTMETA, 1});
-        compositor.ingest_evdev_packet({0, 20, 0x01, KEY_TAB, 1});
-        std::string frame = render_dashboard(harts, compositor, jit, hits, smc_traps);
-        assert(frame.find("Windows 11 Pro") != std::string::npos);
-        assert(frame.find("1 (Strict x86)") != std::string::npos);
-        std::cout << frame;
-        std::cout << "[PASS] omnibus_tui: Telemetry dashboard frame verified.\n";
+        run_blocks();
+        std::cout << render_dashboard(harts, compositor, jit, runner);
         return 0;
     }
-
     std::string cmd;
     while (true) {
-        std::cout << "\033[2J\033[H" << render_dashboard(harts, compositor, jit, hits, smc_traps)
-                  << "Commands: [t] Tab Switch OS | [s] Simulate SMC Trap | [q] Quit > ";
+        std::cout << "\033[2J\033[H" << render_dashboard(harts, compositor, jit, runner)
+                  << "[t] next surface  [r] run both blocks  [s] guest writes its x86 code page  [q] quit > " << std::flush;
         if (!std::getline(std::cin, cmd) || cmd == "q") break;
-        if (cmd == "t") {
-            compositor.switcher().cycle_next();
-            (void)compositor.commit_active_plane();
-        } else if (cmd == "s") {
-            smc_traps += jit.invalidate_guest_page(0x104000ULL);
-            (void)jit.lookup_or_translate(SourceISA::X86_64, 0x104000ULL, x86_fn);
-            hits++;
-        }
+        if (cmd == "t") { compositor.switcher().cycle_next(); (void)compositor.commit_active_plane(); }
+        else if (cmd == "r") run_blocks();
+        else if (cmd == "s") { KvmRunExit e{KvmExitReason::OmnibusSmcIrq, 0x104000ULL, 0, 4, true}; (void)runner.handle_vcpu_exit(e); }
     }
     return 0;
 }

@@ -13,5 +13,5 @@
       ]
     }
   },
-  "postCreateCommand": "mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON && cmake --build . -j$(nproc)"
+  "postCreateCommand": "cmake -G Ninja -S . -B build && cmake --build build"
 }

@@ -6,43 +6,49 @@ on:
     branches: [ main ]
 jobs:
   verify-all-layers:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - name: Install Dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator device-tree-compiler gcc-riscv64-linux-gnu qemu-system-riscv qemu-system-misc
-      - name: Build All 25 Targets & Cross-Compile RISC-V Firmware
+      - uses: actions/checkout@v5
+        with:
+          repository: riscv-software-src/riscv-tests
+          ref: 7cd98fb4c6c96ef2b9c98f232a3538d444eb089e
+          submodules: recursive
+          path: third_party/riscv-tests
+      - name: Install tools
         run: |
-          mkdir -p build && cd build
-          cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON
-          cmake --build . -j$(nproc)
-          cd ..
-          ./hypervisor/edk2_riscv/build_riscv_payload.sh ./build/riscv_payload
-      - name: Boot Bare-Metal 4-Core SMP RISC-V Firmware on QEMU
-        run: ./hypervisor/edk2_riscv/verify_qemu_boot.sh ./build/riscv_payload
-      - name: Run Complete 25-Target Verification Suite
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ clang lld verilator device-tree-compiler \
+            gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu gcc-mingw-w64-x86-64 qemu-system-misc qemu-user
+      - name: Allow KVM
         run: |
-          ./build/compiler/omnibus_lift --self-test
-          ./build/compiler/lifter_test
-          ./build/compiler/vector_lifter_test
-          ./build/compiler/binary_loader_test
-          ./build/compiler/jit_cache_test
-          ./build/hypervisor/omnibusd --self-test
-          ./build/hypervisor/omnibusd --boot-all --switch-os win11 --snapshot --benchmark-jit
-          ./build/hypervisor/omnibus_tui --snapshot-frame
-          ./build/hypervisor/kvm_runner_test
-          ./build/hypervisor/linux_kvm_test
-          ./build/hypervisor/tab_switcher_test
-          ./build/hypervisor/hotkey_daemon_test
-          ./build/hypervisor/drm_backend_test
-          ./build/hypervisor/applesmc_test
-          ./build/hypervisor/igdc_snapshot_test
-          ./build/hypervisor/opensbi_platform_test
-          ./build/hardware/tb_omnibus_isa_ext
-          ./build/hardware/tb_vector_bridge
-          ./build/hardware/tb_rv64_core
-          ./build/hardware/tb_decoder
-          ./build/hardware/tb_rv64_cpu
-          ./build/hardware/tb_mmu
-          ./build/hardware/tb_soc
-          ./build/hardware/tb_quad_cluster
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - name: Build (Release)
+        run: |
+          cmake -G Ninja -S . -B build -DOMNIBUS_WERROR=ON -DOMNIBUS_REQUIRE_ALL_TESTS=ON -DRISCV_TESTS_DIR=$PWD/third_party/riscv-tests
+          cmake --build build
+      - name: Test
+        run: ctest --test-dir build -j$(nproc) --output-on-failure
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ clang lld device-tree-compiler \
+            gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu gcc-mingw-w64-x86-64 qemu-system-misc qemu-user
+      - name: Build and test with address and undefined-behaviour sanitizers
+        run: |
+          cmake -G Ninja -S . -B build -DOMNIBUS_SANITIZE=ON -DOMNIBUS_ENABLE_VERILATOR=OFF -DOMNIBUS_REQUIRE_ALL_TESTS=ON
+          cmake --build build
+          ctest --test-dir build -j$(nproc) --output-on-failure
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and test the host tools (cross tests are skipped)
+        run: |
+          cmake -S . -B build -DOMNIBUS_WERROR=ON -DOMNIBUS_ENABLE_VERILATOR=OFF
+          cmake --build build -j3
+          ctest --test-dir build --output-on-failure

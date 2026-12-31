@@ -1,23 +1,5 @@
 FROM ubuntu:24.04
-
-ENV DEBIAN_FRONTEND=noninteractive
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    cmake \
-    ninja-build \
-    git \
-    ca-certificates \
-    python3 \
-    verilator \
-    yosys \
-    device-tree-compiler \
-    qemu-system-misc \
-    qemu-utils \
-    swtpm \
-    swtpm-tools \
-    gcc-riscv64-linux-gnu \
+      build-essential cmake ninja-build git python3 gdb-multiarch clang lld verilator yosys device-tree-compiler \
+      gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu gcc-mingw-w64-x86-64 qemu-system-misc qemu-user \
     && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /workspaces/BriansOmnibus
-CMD ["/bin/bash"]

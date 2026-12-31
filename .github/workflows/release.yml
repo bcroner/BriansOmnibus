@@ -11,11 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install Toolchain
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator device-tree-compiler gcc-riscv64-linux-gnu
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ device-tree-compiler gcc-riscv64-linux-gnu
       - name: Build Binaries & Cross-Compile RISC-V Payload
         run: |
           mkdir -p build && cd build
-          cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=ON
+          cmake .. -DCMAKE_BUILD_TYPE=Release -DOMNIBUS_ENABLE_VERILATOR=OFF
           cmake --build . -j$(nproc)
           cd ..
           ./hypervisor/edk2_riscv/build_riscv_payload.sh ./build/riscv_payload

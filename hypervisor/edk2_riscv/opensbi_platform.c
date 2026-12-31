@@ -12,7 +12,7 @@ void omnibus_opensbi_early_init(omnibus_opensbi_boot_state_t* state, uint32_t ha
     if (!state) return;
 
     state->hart_id = hart_id;
-    // Hart 1 (Windows 11 x86_64/ARM64) starts with TSO enabled (1); Harts 0, 2, 3 start in RVWMO (0)
+    // Hart 1 (x86-64 guests) starts with TSO enabled (1); harts 0, 2, 3 start in RVWMO (0)
     state->csr_mem_mode = (hart_id == 1U) ? 1ULL : 0ULL;
     omnibus_write_csr_7c0(state->csr_mem_mode);
 

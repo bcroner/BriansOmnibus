@@ -1,4 +1,5 @@
 /dts-v1/;
+/* Describes hardware/soc/omnibus_soc.sv as it is: M-mode RV64IMAFD harts, no PLIC, no S-mode MMU. */
 
 / {
     #address-cells = <2>;
@@ -7,7 +8,6 @@
     model = "BriansOmnibus 4-Core Multi-ISA RISC-V SoC (RZN AI, LLC)";
 
     chosen {
-        bootargs = "console=ttyS0,115200 earlycon=sbi root=/dev/vda rw kvm-riscv.mode=hs";
         stdout-path = "/soc/serial@10000000:115200";
     };
 
@@ -21,8 +21,7 @@
             reg = <0>;
             status = "okay";
             compatible = "briansomnibus,rv64-core", "riscv";
-            riscv,isa = "rv64imafdcvh_zicsr_zifencei_xomnibus";
-            mmu-type = "riscv,sv48";
+            riscv,isa = "rv64imafd_zicsr_zifencei_xomnibus";
             briansomnibus,role = "linux-host-hart";
             cpu0_intc: interrupt-controller {
                 #interrupt-cells = <1>;
@@ -36,8 +35,7 @@
             reg = <1>;
             status = "okay";
             compatible = "briansomnibus,rv64-core", "riscv";
-            riscv,isa = "rv64imafdcvh_zicsr_zifencei_xomnibus";
-            mmu-type = "riscv,sv48";
+            riscv,isa = "rv64imafd_zicsr_zifencei_xomnibus";
             briansomnibus,role = "windows11-x86-arm-hart";
             cpu1_intc: interrupt-controller {
                 #interrupt-cells = <1>;
@@ -51,8 +49,7 @@
             reg = <2>;
             status = "okay";
             compatible = "briansomnibus,rv64-core", "riscv";
-            riscv,isa = "rv64imafdcvh_zicsr_zifencei_xomnibus";
-            mmu-type = "riscv,sv48";
+            riscv,isa = "rv64imafd_zicsr_zifencei_xomnibus";
             briansomnibus,role = "macos-xnu-hart";
             cpu2_intc: interrupt-controller {
                 #interrupt-cells = <1>;
@@ -66,8 +63,7 @@
             reg = <3>;
             status = "okay";
             compatible = "briansomnibus,rv64-core", "riscv";
-            riscv,isa = "rv64imafdcvh_zicsr_zifencei_xomnibus";
-            mmu-type = "riscv,sv48";
+            riscv,isa = "rv64imafd_zicsr_zifencei_xomnibus";
             briansomnibus,role = "jit-igdc-worker-hart";
             cpu3_intc: interrupt-controller {
                 #interrupt-cells = <1>;
@@ -79,7 +75,7 @@
 
     memory@80000000 {
         device_type = "memory";
-        reg = <0x0 0x80000000 0x8 0x00000000>; /* 32 GB Unified Coherent RAM */
+        reg = <0x0 0x80000000 0x0 0x04000000>; /* 64 MB: what omnibus_sim models */
     };
 
     soc {
@@ -88,17 +84,14 @@
         compatible = "simple-bus";
         ranges;
 
-        plic: interrupt-controller@c000000 {
-            #interrupt-cells = <1>;
-            interrupt-controller;
-            compatible = "riscv,plic0";
-            reg = <0x0 0x0c000000 0x0 0x04000000>;
-            riscv,ndev = <64>;
+        clint: timer@2000000 {
+            compatible = "riscv,clint0";
+            reg = <0x0 0x02000000 0x0 0x10000>;
             interrupts-extended = <
-                &cpu0_intc 11 &cpu0_intc 9
-                &cpu1_intc 11 &cpu1_intc 9
-                &cpu2_intc 11 &cpu2_intc 9
-                &cpu3_intc 11 &cpu3_intc 9
+                &cpu0_intc 3 &cpu0_intc 7
+                &cpu1_intc 3 &cpu1_intc 7
+                &cpu2_intc 3 &cpu2_intc 7
+                &cpu3_intc 3 &cpu3_intc 7
             >;
         };
 
@@ -106,15 +99,12 @@
             compatible = "ns16550a";
             reg = <0x0 0x10000000 0x0 0x100>;
             clock-frequency = <3686400>;
-            interrupt-parent = <&plic>;
-            interrupts = <10>;
         };
 
         mmu_smc_trap: mmu-trap@20000000 {
             compatible = "briansomnibus,mmu-smc-trap";
             reg = <0x0 0x20000000 0x0 0x1000>;
-            interrupt-parent = <&plic>;
-            interrupts = <16>;
+            interrupts-extended = <&cpu0_intc 11 &cpu1_intc 11 &cpu2_intc 11 &cpu3_intc 11>;
             briansomnibus,csr-mem-mode = <0x7C0>;
             briansomnibus,csr-flags    = <0x7C1>;
         };
@@ -122,15 +112,11 @@
         applesmc: smc@30000000 {
             compatible = "apple,smc", "briansomnibus,virtual-applesmc";
             reg = <0x0 0x30000000 0x0 0x1000>;
-            interrupt-parent = <&plic>;
-            interrupts = <17>;
         };
 
         virtio_gpu: virtio_mmio@30001000 {
             compatible = "virtio,mmio";
             reg = <0x0 0x30001000 0x0 0x200>;
-            interrupt-parent = <&plic>;
-            interrupts = <18>;
             dmabuf-zero-copy = "enabled";
         };
     };

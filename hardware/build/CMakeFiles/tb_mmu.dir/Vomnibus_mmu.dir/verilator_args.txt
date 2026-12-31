@@ -1,1 +1,0 @@
-/opt/homebrew/bin/cmake;-E;env;VERILATOR_ROOT=/opt/homebrew/share/verilator;/usr/bin/perl;/opt/homebrew/share/verilator/bin/verilator;--compiler;clang;--prefix;Vomnibus_mmu;--Mdir;/Users/briancroner/Documents/GitHub/BriansOmnibus/hardware/build/CMakeFiles/tb_mmu.dir/Vomnibus_mmu.dir;--make;json;--top;omnibus_mmu;--cc;core/omnibus_mmu.sv
