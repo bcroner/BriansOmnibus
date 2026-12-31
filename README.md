@@ -40,10 +40,10 @@ What the hardware buys: cycles spent in translated code on the RTL, 37 integer f
 
 | Guest | X-Omnibus | Portable RV64 | Saved |
 | :--- | ---: | ---: | ---: |
-| x86-64 | 251,643 | 331,799 (340,808 with the fences x86 ordering needs) | 24% (26%) |
-| ARM64 | 322,872 | 425,064 | 24% |
+| x86-64 | 247,120 | 325,197 (334,603 with the fences x86 ordering needs) | 24% (26%) |
+| ARM64 | 316,699 | 417,866 | 24% |
 
-Both columns merge compare-and-branch pairs. Without that (`--no-fuse`) the x86 saving is 41%. These are small functions on a simple core with a 2-cycle memory model; they show the effect of the instructions, not the speed of a product.
+Both columns merge compare-and-branch pairs. Without that (`--no-fuse`) the x86 saving is 41%. Pipelining the FPU made its cycle counts honest: the seven floating-point guest functions take 13% more cycles than when every operation finished in one. These are small functions on a simple core with a 2-cycle memory model; they show the effect of the instructions, not the speed of a product.
 
 ### What it does not do
 
