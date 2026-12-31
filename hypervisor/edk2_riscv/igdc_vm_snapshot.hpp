@@ -7,6 +7,7 @@
 
 namespace omnibus::hypervisor {
 
+// Lossless RAM snapshot: all-zero pages shrink to 3 bytes, every other page is stored as it is.
 class IgdcSnapshotCompressor {
 public:
     static constexpr uint32_t MAGIC     = 0x43444749u;
@@ -35,8 +36,11 @@ public:
 
     [[nodiscard]] static std::vector<uint8_t> decompress_snapshot(std::span<const uint8_t> blob) {
         if (blob.size() < 12 || read_u32(blob, 0) != MAGIC) throw std::runtime_error("Invalid IGDC magic");
+        const uint64_t total = read_u64(blob, 4);
+        // A valid blob spends at least 3 bytes per page, which bounds what the header may claim.
+        if (total > (blob.size() - 12) / 3 * PAGE_SIZE) throw std::runtime_error("IGDC size field does not match the data");
         std::vector<uint8_t> restored;
-        restored.reserve(static_cast<size_t>(read_u64(blob, 4)));
+        restored.reserve(static_cast<size_t>(total));
 
         size_t pos = 12;
         while (pos < blob.size()) {
@@ -44,6 +48,7 @@ public:
             if (pos + 2 > blob.size()) throw std::runtime_error("Truncated IGDC chunk");
             uint16_t len = read_u16(blob, pos);
             pos += 2;
+            if (len == 0 || len > PAGE_SIZE || len > total - restored.size()) throw std::runtime_error("Bad IGDC chunk length");
             if (tag == 0x00) {
                 restored.insert(restored.end(), len, 0x00);
             } else if (tag == 0x01) {
@@ -54,6 +59,7 @@ public:
                 throw std::runtime_error("Unknown IGDC tag");
             }
         }
+        if (restored.size() != total) throw std::runtime_error("Truncated IGDC snapshot");
         return restored;
     }
 

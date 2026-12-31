@@ -12,8 +12,8 @@ dtc -I dts -O dtb -o "${OUT_DIR}/omnibus_board.dtb" "${SCRIPT_DIR}/omnibus_board
 
 echo "[2/3] Cross-compiling bare-metal M-mode firmware (omnibus_fw.elf) with ${CROSS_PREFIX}gcc..."
 "${CROSS_PREFIX}gcc" \
-    -march=rv64gc -mabi=lp64d -mcmodel=medany \
-    -ffreestanding -nostdlib -O2 \
+    -march=rv64ima_zicsr_zifencei -mabi=lp64 -mcmodel=medany -Wall -Wextra -Werror \
+    -ffreestanding -nostdlib -static -no-pie -O2 -Wl,--build-id=none,--no-warn-rwx-segments \
     -T "${SCRIPT_DIR}/omnibus_fw.ld" \
     "${SCRIPT_DIR}/opensbi_entry.S" \
     "${SCRIPT_DIR}/opensbi_platform.c" \

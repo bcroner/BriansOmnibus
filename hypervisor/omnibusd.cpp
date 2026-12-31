@@ -1,129 +1,135 @@
+// omnibusd: starts guests, snapshots memory images, switches surfaces on hotkeys, reports what this
+// machine can do.
+#include "guest_launcher.hpp"
 #include "igdc_vm_snapshot.hpp"
 #include "linux_kvm_backend.hpp"
 #include <array>
-#include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
+#if defined(__linux__)
+#include <fcntl.h>
+#endif
 
 using namespace omnibus::compiler;
 using namespace omnibus::hypervisor;
 
 namespace {
 
-void print_usage() {
-    std::cout << "BriansOmnibus Hypervisor Control Daemon (omnibusd)\n"
-              << "Usage: omnibusd [OPTIONS]\n"
-              << "  --self-test           Run end-to-end verification across all subsystems\n"
-              << "  --boot-all            Initialize Linux, Windows 11 Pro, and macOS VMs concurrently\n"
-              << "  --switch-os <name>    Switch active DMA-BUF framebuffer (linux | win11 | macos)\n"
-              << "  --snapshot            Capture and verify lossless IGDC VM memory snapshot\n"
-              << "  --benchmark-jit       Measure MultiISALifter + DynamicJITCache throughput\n";
+constexpr char kUsage[] =
+    "Usage: omnibusd COMMAND\n"
+    "  --status                    what this machine offers: KVM, io_uring, guest files\n"
+    "  --boot GUEST [--dry-run]    start linux or win11 in QEMU and wait for it (see guest_launcher.hpp for the files)\n"
+    "  --boot-all [--dry-run]      start every guest whose files are present\n"
+    "  --snapshot IN OUT           compress a raw memory image\n"
+    "  --restore IN OUT            restore it\n"
+    "  --hotkeys /dev/input/eventN print surface switches for Super+Tab and Super+F1..F3\n"
+    "  --benchmark-jit             time translation and cached lookup of one small x86 function\n";
+
+std::vector<uint8_t> read_file(const std::string& p) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) throw std::runtime_error("cannot read " + p);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+void write_file(const std::string& p, const std::vector<uint8_t>& b) {
+    std::ofstream out(p, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    out.close();
+    if (!out) throw std::runtime_error("cannot write " + p);
 }
 
+int status() {
+    DynamicJITCache jit; VirtualAppleSMC smc; DrmWaylandBackend comp(0, 0); KvmIoUringRunner runner(jit, smc, comp);
+    std::string why;
+    auto vm = KvmVm::open(runner, 1 << 20, why);
+    std::cout << "KVM:      " << (vm ? "yes" : "no (" + why + ")") << "\nio_uring: " << (runner.io().uses_kernel_ring() ? "yes" : "no (synchronous file I/O)") << '\n';
+    for (auto g : {"linux", "win11", "macos"}) {
+        auto p = GuestLauncher().plan(g);
+        std::cout << g << ":" << std::string(9 - std::strlen(g), ' ') << (p.missing.empty() ? "ready" : p.missing) << '\n';
+    }
+    return 0;
+}
+
+int boot(const std::vector<std::string>& guests, bool all, bool dry) {
+    GuestLauncher launcher;
+    std::vector<std::pair<std::string, pid_t>> running;
+    int rc = 0, planned = 0;
+    for (auto& g : guests) {
+        auto p = launcher.plan(g);
+        if (dry) for (auto& h : p.helpers) std::cout << GuestLauncher::shell_line(h) << '\n';
+        if (dry && !p.command.empty()) { std::cout << GuestLauncher::shell_line(p.command) << '\n'; ++planned; }
+        if (!p.missing.empty()) { std::cerr << g << ": " << p.missing << '\n'; if (!all) rc = 1; continue; }
+        if (dry) continue;
+        try { running.emplace_back(g, GuestLauncher::start(p)); std::cerr << g << ": started, pid " << running.back().second << '\n'; }
+        catch (const std::exception& e) { std::cerr << g << ": " << e.what() << '\n'; rc = 1; }
+    }
+    for (auto& [g, pid] : running) { int s = GuestLauncher::wait(pid); std::cerr << g << ": exited with status " << s << '\n'; if (s) rc = 1; }
+    if (all && !dry && running.empty()) { std::cerr << "no guest could be started\n"; return 1; }
+    return dry && planned ? 0 : rc;
+}
+
+int benchmark() {
+    constexpr std::array<uint8_t, 6> fn = {0x48, 0x01, 0xD8, 0x72, 0xFB, 0xC3};
+    constexpr int kMiss = 2000, kHit = 1000000;
+    auto ns = [](auto a, auto b, int n) { return std::chrono::duration<double, std::nano>(b - a).count() / n; };
+    DynamicJITCache jit;
+    auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < kMiss; ++i) (void)jit.lookup_or_translate(SourceISA::X86_64, 0x1000ull * static_cast<unsigned>(i + 1), fn);
+    auto t1 = std::chrono::steady_clock::now();
+    for (int i = 0; i < kHit; ++i) (void)jit.lookup_or_translate(SourceISA::X86_64, 0x1000, fn);
+    auto t2 = std::chrono::steady_clock::now();
+    if (jit.misses() != kMiss || jit.hits() != kHit) throw std::logic_error("translation cache miscounted");
+    std::cout << "translate 3 instructions: " << ns(t0, t1, kMiss) << " ns; cached lookup: " << ns(t1, t2, kHit) << " ns\n";
+    return 0;
+}
+
+int hotkeys(const std::string& dev) {
+#if defined(__linux__)
+    int fd = ::open(dev.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) throw std::runtime_error(dev + ": " + std::strerror(errno));
+    DrmWaylandBackend comp(0, 0);
+    comp.set_sink([&](const DrmAtomicCommit&) { std::cout << comp.switcher().current().label << std::endl; return true; });
+    for (int i = 0; i < 3; ++i) comp.switcher().attach_virtio_gpu_dmabuf(static_cast<GuestOS>(i), i, 3840, 2160);   // names only: nothing is displayed
+    while (comp.pump_evdev(fd) != 0) {}
+    ::close(fd);
+    return 0;
+#else
+    throw std::runtime_error(dev + ": evdev exists only on Linux");
+#endif
+}
+
+int run(int argc, char** argv) {
+    std::vector<std::string> a(argv + 1, argv + argc);
+    bool dry = false;
+    std::erase_if(a, [&](const std::string& s) { bool d = s == "--dry-run"; dry |= d; return d; });
+    if (a.empty()) { std::cerr << kUsage; return 2; }
+    const std::string& c = a[0];
+    auto want = [&](size_t n) { if (a.size() != n + 1) throw std::invalid_argument(c + " takes " + std::to_string(n) + " argument(s)"); };
+    if (c == "--help" || c == "-h") { std::cout << kUsage; return 0; }
+    if (c == "--status") { want(0); return status(); }
+    if (c == "--boot") { want(1); return boot({a[1]}, false, dry); }
+    if (c == "--boot-all") { want(0); return boot({"linux", "win11"}, true, dry); }
+    if (c == "--benchmark-jit") { want(0); return benchmark(); }
+    if (c == "--hotkeys") { want(1); return hotkeys(a[1]); }
+    if (c == "--snapshot" || c == "--restore") {
+        want(2);
+        auto in = read_file(a[1]);
+        auto out = c == "--snapshot" ? IgdcSnapshotCompressor::compress_snapshot(in) : IgdcSnapshotCompressor::decompress_snapshot(in);
+        write_file(a[2], out);
+        std::cout << in.size() << " -> " << out.size() << " bytes\n";
+        return 0;
+    }
+    std::cerr << "unknown command " << c << '\n' << kUsage;
+    return 2;
+}
 } // namespace
 
 int main(int argc, char** argv) {
-    DynamicJITCache      jit_cache;
-    DrmWaylandBackend    compositor(/*crtc_id=*/31, /*plane_id=*/42);
-    VirtualAppleSMC      apple_smc;
-    KvmIoUringRunner     kvm_runner(jit_cache, apple_smc, compositor);
-    LinuxKvmIoctlBackend kvm_backend(kvm_runner);
-
-    compositor.switcher().attach_virtio_gpu_dmabuf(GuestOS::LinuxHost, 10, 3840, 2160);
-    compositor.switcher().attach_virtio_gpu_dmabuf(GuestOS::Windows11, 11, 3840, 2160);
-    compositor.switcher().attach_virtio_gpu_dmabuf(GuestOS::MacOS,     12, 3840, 2160);
-
-    bool run_self_test = (argc <= 1);
-    bool boot_all      = false;
-    bool do_snapshot   = false;
-    bool bench_jit     = false;
-    std::string_view target_os;
-
-    for (int i = 1; i < argc; ++i) {
-        std::string_view arg(argv[i]);
-        if (arg == "--help" || arg == "-h") {
-            print_usage();
-            return 0;
-        } else if (arg == "--self-test") {
-            run_self_test = true;
-        } else if (arg == "--boot-all") {
-            boot_all = true;
-        } else if (arg == "--snapshot") {
-            do_snapshot = true;
-        } else if (arg == "--benchmark-jit") {
-            bench_jit = true;
-        } else if (arg == "--switch-os" && i + 1 < argc) {
-            target_os = argv[++i];
-        }
-    }
-
-    if (boot_all || run_self_test) {
-        auto win_vm = kvm_backend.create_vm_instance(16ULL * 1024 * 1024 * 1024, true);
-        auto mac_vm = kvm_backend.create_vm_instance(16ULL * 1024 * 1024 * 1024, true);
-        assert(win_vm.vm_fd > 0 && mac_vm.vm_fd > 0);
-        assert(apple_smc.read_key("OSK0")->size() == 32);
-
-        if (boot_all) {
-            std::cout << "[BOOT] Concurrent Triad Active:\n"
-                      << "  - Hart 0: Linux (Native RV64GC Host)\n"
-                      << "  - Hart 1: Windows 11 Pro (KVM VM fd=" << win_vm.vm_fd << ", TSO=1)\n"
-                      << "  - Hart 2: macOS XNU (KVM VM fd=" << mac_vm.vm_fd << ", AppleSMC=ready)\n";
-        }
-        LinuxKvmIoctlBackend::destroy_vm_instance(win_vm);
-        LinuxKvmIoctlBackend::destroy_vm_instance(mac_vm);
-    }
-
-    if (!target_os.empty()) {
-        if (target_os == "linux")      compositor.switcher().switch_to(GuestOS::LinuxHost);
-        else if (target_os == "win11") compositor.switcher().switch_to(GuestOS::Windows11);
-        else if (target_os == "macos") compositor.switcher().switch_to(GuestOS::MacOS);
-        auto commit = compositor.commit_active_plane();
-        std::cout << "[SWITCH] Active Display Surface -> " << compositor.switcher().current().label
-                  << " (DMA-BUF fd=" << commit.fb_dmabuf_fd << ")\n";
-    }
-
-    if (do_snapshot || run_self_test) {
-        std::vector<uint8_t> vm_ram(32768, 0x00);
-        vm_ram[4096] = 0xDE; vm_ram[8192] = 0xAD; vm_ram[16384] = 0xBE; vm_ram[24576] = 0xEF;
-        auto blob = IgdcSnapshotCompressor::compress_snapshot(vm_ram);
-        auto restored = IgdcSnapshotCompressor::decompress_snapshot(blob);
-        assert(restored == vm_ram);
-        if (do_snapshot) {
-            std::cout << "[SNAPSHOT] IGDC Lossless VM RAM compressed: "
-                      << vm_ram.size() << " B -> " << blob.size() << " B\n";
-        }
-    }
-
-    if (bench_jit || run_self_test) {
-        constexpr std::array<uint8_t, 4> x86_block = {0x48, 0x01, 0xD8, 0xC3};
-        constexpr std::array<uint8_t, 8> arm_block = {0x00, 0x00, 0x01, 0xAB, 0xC0, 0x03, 0x5F, 0xD6};
-
-        auto t0 = std::chrono::steady_clock::now();
-        constexpr int ITERS = 10000;
-        for (int i = 0; i < ITERS; ++i) {
-            (void)jit_cache.lookup_or_translate(SourceISA::X86_64, 0x104000ULL, x86_block);
-            (void)jit_cache.lookup_or_translate(SourceISA::ARM64,  0x208000ULL, arm_block);
-        }
-        auto t1 = std::chrono::steady_clock::now();
-        auto us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-        // Verify hardware MMU SMC write-trap invalidates cached page
-        assert(jit_cache.invalidate_guest_page(0x104100ULL) == 1);
-
-        if (bench_jit) {
-            std::cout << "[JIT] " << (ITERS * 2) << " Multi-ISA lookups completed in " << us << " us\n";
-        }
-    }
-
-    if (run_self_test) {
-        compositor.ingest_evdev_packet({0, 10, 0x01, KEY_LEFTMETA, 1});
-        compositor.ingest_evdev_packet({0, 20, 0x01, KEY_TAB, 1});
-        assert(compositor.switcher().current().os == GuestOS::Windows11);
-        std::cout << "[PASS] omnibusd: Full-stack CLI, KVM/io_uring, JIT benchmark, SMC trap, and IGDC verified.\n";
-    }
-    return 0;
+    try { return run(argc, argv); }
+    catch (const std::exception& e) { std::cerr << "omnibusd: " << e.what() << '\n'; return 1; }
 }

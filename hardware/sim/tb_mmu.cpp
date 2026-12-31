@@ -1,43 +1,26 @@
-#include <cassert>
-#include <cstdint>
-#include <iostream>
-#include <verilated.h>
 #include "Vomnibus_mmu.h"
+#include "check.hpp"
+#include <cstdint>
+#include <memory>
 
-static void tick(Vomnibus_mmu* dut) {
-    dut->clk = 0; dut->eval();
-    dut->clk = 1; dut->eval();
-}
-
-int main(int argc, char** argv) {
-    Verilated::commandArgs(argc, argv);
-    auto* dut = new Vomnibus_mmu;
-    dut->rst_n = 0; tick(dut);
-    dut->rst_n = 1; tick(dut);
-
-    // Map GVA page 0x0000_0000_0010_4 -> HPA page 0x0000_0000_8020_0 with JIT code watch enabled
-    dut->tlb_we          = 1;
-    dut->tlb_slot        = 0;
-    dut->cfg_gva_vpn     = 0x104ULL;
-    dut->cfg_hpa_ppn     = 0x80200ULL;
-    dut->cfg_is_jit_code = 1;
-    dut->cfg_valid       = 1;
-    tick(dut);
-    dut->tlb_we = 0;
-
-    // 1. Read from JIT code page -> hits TLB cleanly without SMC trap
-    dut->mem_req_valid = 1;
-    dut->mem_is_write  = 0;
-    dut->guest_vaddr   = 0x104020ULL;
-    dut->eval();
-    assert(dut->tlb_hit == 1 && dut->host_paddr == 0x80200020ULL && dut->smc_trap_valid == 0);
-
-    // 2. Write to JIT code page (self-modifying kernel patch) -> fires SMC trap!
-    dut->mem_is_write = 1;
-    dut->eval();
-    assert(dut->smc_trap_valid == 1 && dut->smc_trap_gpa == 0x104020ULL);
-
-    std::cout << "[PASS] omnibus_mmu: Two-stage TLB translation and hardware SMC write-trap verified.\n";
-    delete dut;
-    return 0;
+int main() {
+    auto d = std::make_unique<Vomnibus_mmu>();
+    auto tick = [&] { d->clk = 0; d->eval(); d->clk = 1; d->eval(); };
+    auto set = [&](unsigned slot, uint64_t gva, uint64_t hpa, bool code, bool valid) {
+        d->tlb_we = 1; d->tlb_slot = slot; d->cfg_gva_vpn = gva; d->cfg_hpa_ppn = hpa; d->cfg_is_jit_code = code; d->cfg_valid = valid; tick(); d->tlb_we = 0;
+    };
+    auto look = [&](uint64_t va, bool w) { d->mem_req_valid = 1; d->mem_is_write = w; d->guest_vaddr = va; d->eval(); };
+    d->rst_n = 0; tick(); d->rst_n = 1; tick();
+    look(0x104020, false); CHECK(!d->tlb_hit);
+    for (unsigned s = 0; s < 16; ++s) set(s, 0x104 + s, 0x80200 + 3 * s, s & 1, true);
+    for (unsigned s = 0; s < 16; ++s) {
+        look((0x104ull + s) << 12 | 0x20, false);
+        CHECK(d->tlb_hit && d->host_paddr == ((0x80200ull + 3 * s) << 12 | 0x20) && !d->smc_trap_valid);
+        look((0x104ull + s) << 12 | 0x20, true);
+        CHECK(d->smc_trap_valid == (s & 1) && (!(s & 1) || d->smc_trap_gpa == ((0x104ull + s) << 12 | 0x20)));
+    }
+    set(1, 0, 0, false, false);
+    look(0x105020, true); CHECK(!d->tlb_hit && !d->smc_trap_valid);
+    d->mem_req_valid = 0; d->guest_vaddr = 0x107000; d->eval(); CHECK(!d->tlb_hit && !d->smc_trap_valid);
+    std::puts("[PASS] omnibus_mmu");
 }

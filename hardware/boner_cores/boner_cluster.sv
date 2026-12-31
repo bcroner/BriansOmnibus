@@ -21,6 +21,7 @@ module boner_cluster #(
     output logic [3:0]   core_halted
 );
     logic [63:0] shared_l1 [0:255] /*verilator public_flat_rw*/;
+    logic [255:0] l1_written;                 // unwritten words read as zero after reset
     logic [1:0]  rr_ptr            /*verilator public_flat_rw*/;
     logic [1:0]  grant_idx;
     logic        any_req;
@@ -42,21 +43,21 @@ module boner_cluster #(
     wire [63:0] sel_addr  = l1_req_addr_flat[grant_idx * 64 +: 64];
     wire [63:0] sel_wdata = l1_req_wdata_flat[grant_idx * 64 +: 64];
 
-    integer m;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rr_ptr <= 2'd0; l1_rdata <= 64'd0; snoop_valid <= 1'b0; snoop_addr <= 64'd0;
-            for (m = 0; m < 256; m = m + 1) shared_l1[m] <= 64'd0;
+            l1_written <= 256'd0;
         end else begin
             snoop_valid <= 1'b0;
             if (any_req) begin
                 rr_ptr <= grant_idx + 2'd1;
                 if (l1_req_we[grant_idx]) begin
                     shared_l1[sel_addr[10:3]] <= sel_wdata;
+                    l1_written[sel_addr[10:3]] <= 1'b1;
                     snoop_valid <= 1'b1;
                     snoop_addr  <= sel_addr;
                 end else begin
-                    l1_rdata <= shared_l1[sel_addr[10:3]];
+                    l1_rdata <= l1_written[sel_addr[10:3]] ? shared_l1[sel_addr[10:3]] : 64'd0;
                 end
             end
         end

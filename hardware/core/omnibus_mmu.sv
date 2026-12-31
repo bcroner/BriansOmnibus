@@ -1,5 +1,6 @@
-// BriansOmnibus Two-Stage Hypervisor MMU & Hardware SMC Write-Trap Unit
-// Pure synthesizable SystemVerilog compatible with Verilator and Yosys 0.52+
+// BriansOmnibus page-watch TLB: 16 software-managed entries, guest page -> host page,
+// with a per-page "holds translated code" bit that turns a store into an SMC trap.
+// This is one collapsed lookup, not a page-table walker. A miss passes through untranslated.
 
 module omnibus_mmu (
     input  logic        clk,

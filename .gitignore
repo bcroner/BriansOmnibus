@@ -1,0 +1,8 @@
+build/
+build-*/
+obj_dir/
+*.o
+*.elf
+*.dtb
+*.vcd
+.DS_Store
