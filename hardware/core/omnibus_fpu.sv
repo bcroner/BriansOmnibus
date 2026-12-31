@@ -1,15 +1,15 @@
 // IEEE 754 single and double floating-point unit for RV64F, RV64D and the vector elements.
 //
 // The arithmetic comes from BriansRISCV (rtl/backend/fpu.sv, commit 91030e2), split here into an
-// operand register and a pipeline of seven registered stages that accepts one operation per cycle:
+// operand register and a pipeline of eight registered stages that accepts one operation per cycle:
 //
-//   E1  unpack, normalize subnormals          E5  count leading zeros, normalize
-//   E2  multiply; special cases, compares     E6  shift results below the normal range
+//   E1  unpack, normalize subnormals          E4  add or subtract
+//   E2  partial products; specials, compares  E5  normalize
+//   EM  sum the partial products              E6  shift results below the normal range
 //   E3  compare exponents, align              E7  round, pack, flags
-//   E4  add or subtract
 //
 // With early_i set, a compare, classify, move or conversion to an integer register leaves on the
-// separate early port instead, three or five cycles after it went in.
+// separate early port instead, four or six cycles after it went in.
 //
 // FDIV and FSQRT leave the pipeline at E2 for a 64-step iterative unit and come back at E6.
 // `ready_o` stays low from the time one is accepted until its result is out, so results always
@@ -202,19 +202,18 @@ module omnibus_fpu #(
     logic [4:0]         fl;
     logic [127:0]       pm, cm;                  // value = M * 2^(E - 127)
     logic signed [15:0] pe, ce;
-    logic [105:0]       pr;
-    assign pr = 106'(ua.m) * 106'(ub.m);
+    logic               usepr;                   // the product, not pm
 
     always_comb begin
         logic [63:0] qn;
-        byp = 1'b1; res = 64'd0; fl = 5'd0;
+        byp = 1'b1; res = 64'd0; fl = 5'd0; usepr = 1'b0;
         ps = ua.s; pe = ua.e; pm = ua.zero ? 128'd0 : {ua.m, 75'd0};
         cs = ub.s; ce = ub.e; cm = 128'd0;
         qn = dbl ? QNAN_D : QNAN_S;
         if (is_fma) begin
             ps = ua.s ^ ub.s ^ ((opc2 == 7'b1001011) || (opc2 == 7'b1001111));     // FNMSUB, FNMADD
             cs = uc.s ^ ((opc2 == 7'b1000111) || (opc2 == 7'b1001111));            // FMSUB, FNMADD
-            pm = (ua.zero || ub.zero) ? 128'd0 : {pr, 22'd0};
+            pm = 128'd0; usepr = !(ua.zero || ub.zero);
             pe = (ua.zero || ub.zero) ? 16'sd0 : ua.e + ub.e + 16'sd1;
             cm = uc.zero ? 128'd0 : {uc.m, 75'd0};
             ce = uc.e;
@@ -237,7 +236,7 @@ module omnibus_fpu #(
                 else byp = 1'b0;
             end
             5'b00010: begin                              // FMUL
-                ps = ua.s ^ ub.s; pm = {pr, 22'd0}; pe = ua.e + ub.e + 16'sd1; cs = ps;
+                ps = ua.s ^ ub.s; usepr = 1'b1; pe = ua.e + ub.e + 16'sd1; cs = ps;
                 if (ua.nan || ub.nan) begin res = qn; fl = {ua.snan || ub.snan, 4'd0}; end
                 else if ((ua.inf && ub.zero) || (ua.zero && ub.inf)) begin res = qn; fl = 5'b10000; end
                 else if (ua.inf || ub.inf) res = mk_inf(dbl, ps);
@@ -337,13 +336,37 @@ module omnibus_fpu #(
     unp_t               ua3;
     logic               iter_start;
     assign iter_start = v2 && (is_div || is_sqrt) && !byp;
+
+    logic               vm, eam, bypm, intm, dm, psm, csm, usem;
+    logic [TAGW-1:0]    tagm;
+    logic [2:0]         rmm;
+    logic [1:0]         itym;
+    logic [63:0]        resm;
+    logic [4:0]         flm;
+    logic [127:0]       pmm, cmm;
+    logic signed [15:0] pem, cem;
+    unp_t               uam;
+    logic [53:0]        q_ll;                    // 27 x 27, 27 x 26, 26 x 26 bits
+    logic [52:0]        q_lh, q_hl;
+    logic [51:0]        q_hh;
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) v3 <= 1'b0;
-        else        v3 <= v2 && !iter_start;
+        if (!rst_n) begin vm <= 1'b0; v3 <= 1'b0; end
+        else        begin vm <= v2 && !iter_start; v3 <= vm; end
     end
     always_ff @(posedge clk) if (v2) begin
-        ea3 <= ea2; byp3 <= byp; int3 <= is_toint; d3 <= dbl; ps3 <= ps; cs3 <= cs; tag3 <= tag2; rm3 <= rm2; ity3 <= op2[21:20];
-        res3 <= res; fl3 <= fl; pm3 <= pm; cm3 <= cm; pe3 <= pe; ce3 <= ce; ua3 <= ua;
+        eam <= ea2; bypm <= byp; intm <= is_toint; dm <= dbl; psm <= ps; csm <= cs; tagm <= tag2; rmm <= rm2; itym <= op2[21:20];
+        resm <= res; flm <= fl; pmm <= pm; cmm <= cm; pem <= pe; cem <= ce; uam <= ua; usem <= usepr;
+        q_ll <= ua.m[26:0]  * ub.m[26:0];
+        q_lh <= ua.m[26:0]  * ub.m[52:27];
+        q_hl <= ua.m[52:27] * ub.m[26:0];
+        q_hh <= ua.m[52:27] * ub.m[52:27];
+    end
+    // ================================================================ EM: sum of the partial products
+    logic [105:0]       pr;
+    assign pr = {q_hh, q_ll} + {26'd0, q_lh, 27'd0} + {26'd0, q_hl, 27'd0};
+    always_ff @(posedge clk) if (vm) begin
+        ea3 <= eam; byp3 <= bypm; int3 <= intm; d3 <= dm; ps3 <= psm; cs3 <= csm; tag3 <= tagm; rm3 <= rmm; ity3 <= itym;
+        res3 <= resm; fl3 <= flm; pm3 <= usem ? {pr, 22'd0} : pmm; cm3 <= cmm; pe3 <= pem; ce3 <= cem; ua3 <= uam;
     end
 
     // ================================================================ E3: align
@@ -432,15 +455,25 @@ module omnibus_fpu #(
         else        v5 <= v4;
     end
     always_ff @(posedge clk) if (v4) begin
-        logic [256:0] A;
-        logic [257:0] dif;
-        A = {1'b0, A4, 128'd0};
-        ea5 <= ea4; byp5 <= byp4 || int4; d5 <= d4; tag5 <= tag4; rm5 <= rm4; e5 <= e4;
+        // A is {A4, 128 zeros}, so only the top halves meet; the low half of B decides the borrow.
+        logic [128:0] H, up, dn, dn0, dn1, rv;
+        logic [127:0] L, nL, below;
+        logic         lnz;
+        H   = B4[256:128]; L = B4[127:0];
+        below = L;                                             // below[i]: some bit of L at or under i is set
+        for (int k = 1; k < 128; k = k * 2) below = below | (below << k);
+        lnz = below[127];
+        nL  = L ^ {below[126:0], 1'b0};                        // -L, without a carry chain
+        up  = {1'b0, A4} + H;
+        dn0 = {1'b0, A4} + ~H;                                 // A - B, top half, with a borrow from below
+        dn1 = {1'b0, A4} - H;                                  // and without
+        dn  = lnz ? dn0 : dn1;
+        rv  = H - {1'b0, A4};                                  // B - A, top half; the low half is L itself
+        byp5 <= byp4 || int4; ea5 <= ea4; d5 <= d4; tag5 <= tag4; rm5 <= rm4; e5 <= e4;
         res5 <= int4 ? ires : res4; fl5 <= int4 ? ifl : fl4;
-        dif = {1'b0, A} - {1'b0, B4};                          // its borrow says which is larger
-        if (sa4 == sb4)     begin S5 <= A + B4;     s5 <= sa4; end
-        else if (!dif[257]) begin S5 <= dif[256:0]; s5 <= sa4; end
-        else                begin S5 <= B4 - A;     s5 <= sb4; end
+        if (sa4 == sb4)    begin S5 <= {up, L};  s5 <= sa4; end
+        else if (!dn[128]) begin S5 <= {dn, nL}; s5 <= sa4; end
+        else               begin S5 <= {rv, L};  s5 <= sb4; end
     end
 
     // ================================================================ E5: normalize
@@ -629,7 +662,7 @@ module omnibus_fpu #(
         else if (it_done || (v2 && (is_div || is_sqrt) && byp)) hold <= 1'b0;
     end
     assign ready_o = !hold;
-    assign busy_o  = v1 || v2 || v3 || v4 || v5 || v6 || v7 || valid_o || (ist != I_IDLE);
+    assign busy_o  = v1 || v2 || vm || v3 || v4 || v5 || v6 || v7 || valid_o || (ist != I_IDLE);
 endmodule
 /* verilator lint_on WIDTHTRUNC */
 /* verilator lint_on WIDTHEXPAND */

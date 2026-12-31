@@ -12,7 +12,9 @@ mkdir -p "$W"; cp "$LIB" "$W/cells.lib"; cd "$W"
 rm -rf rtl; mkdir rtl; cp "$H"/core/*.sv "$H"/isa_extensions/omnibus_isa_ext.sv "$H"/vector_bridge/omnibus_vector_bridge.sv rtl/
 printf 'set_driving_cell sky130_fd_sc_hd__buf_2\nset_load 20 [all_outputs]\n' > abc.constr
 # map for speed, then buffer and size; ABC's default recipe turns carry trees back into ripple chains
-printf '&get -n\n&st\n&dch\n&nf\n&st\n&syn2\n&if -g -K 6\n&synch2\n&nf\n&put\nbuffer -c -N 12\ntopo\nstime -c\nupsize -c\ndnsize -c\nstime -p\n' > speed.abc
+{ echo '&get -n'; echo '&st'; echo '&dch'; echo '&nf'
+  for _ in 1 2 3 4 5; do printf '&st\n&syn2\n&if -g -K 6\n&synch2\n&nf\n'; done
+  printf '&put\nbuffer -c -N 12\ntopo\nstime -c\nupsize -c\ndnsize -c\nstime -p\n'; } > speed.abc
 cat > run.ys <<YS
 read_verilog -sv rtl/*.sv
 hierarchy -check -top $TOP
@@ -25,9 +27,11 @@ techmap -map +/choices/han-carlson.v
 techmap
 opt -fast
 dfflegalize -cell \$_DFF_P_ 01 -cell \$_DFF_PN0_ 01 -cell \$_DFF_PN1_ 01 -mince 99999999
-opt -fast
+opt_expr
+opt_clean
 dfflibmap -liberty cells.lib
-opt -fast
+opt_expr
+opt_clean
 tee -o abc.log abc -liberty cells.lib -script speed.abc -constr abc.constr -dont_use *lpflow* -dont_use *probe* -dont_use *dly* -dont_use *_1 -dont_use *_16
 setundef -zero
 opt_clean -purge
