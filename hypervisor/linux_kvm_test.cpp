@@ -11,7 +11,7 @@ int main() {
     DrmWaylandBackend compositor(31, 42);
     KvmIoUringRunner  runner(jit, smc, compositor);
 
-    bool threw = false;
+    [[maybe_unused]] bool threw = false;
     std::string why;
     try { (void)KvmVm::open(runner, 0x40000000, why); } catch (const std::invalid_argument&) { threw = true; }
 #if defined(__linux__)
