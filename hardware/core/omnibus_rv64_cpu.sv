@@ -1,8 +1,9 @@
 // BriansOmnibus hart: single-issue, in-order, five stages (IF ID EX MEM WB), machine mode.
 //   RV64IMAFD + Zicsr + Zifencei, RVV subset, X-Omnibus flag ops and CSRs.
-//   * Floating point executes in MEM, one operation at a time; vector floating point sends its
-//     elements through the same unit. All but divide and square root take one cycle there, which
-//     a real clock could not meet: fpu latency is where this design would need pipelining.
+//   * Floating point issues from MEM into a pipelined unit, one operation per cycle, and leaves
+//     the integer pipeline at once: nothing after MEM can fault. A busy bit per FP register makes
+//     a later reader or writer of the same register wait. Results for integer registers are waited
+//     for in MEM. Vector floating point streams its elements through the same unit.
 //   * Every architectural side effect happens in MEM, so traps are precise.
 //   * Misaligned scalar loads and stores to RAM work in hardware (x86 guests need them).
 //   * Stores go through a four-entry store buffer. With CSR 0x7C0 = 0 (RVWMO) a store may
@@ -264,12 +265,16 @@ module omnibus_rv64_cpu #(
 
     // ------------------------------------------------------------------ FP registers
     logic [63:0] fpr [0:31];
+    logic        m_wr_op;
     logic        m_fpmem, fpr_we;              // FLW, FLD, FSW, FSD
     logic [63:0] fpr_wdata;
     assign m_fpmem = (m_cls == C_LOAD || m_cls == C_STORE) && (m_inst[2:0] == 3'b111);
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) for (int i = 0; i < 32; i = i + 1) fpr[i] <= 64'd0;
-        else if (fpr_we) fpr[m_inst[11:7]] <= fpr_wdata;
+        else begin
+            if (fpu_fwe) fpr[fpu_tag[4:0]] <= fpu_res;
+            if (fpr_we)  fpr[m_inst[11:7]] <= fpr_wdata;               // the younger write wins
+        end
     end
 
     // ------------------------------------------------------------------ MEM: address path
@@ -324,7 +329,7 @@ module omnibus_rv64_cpu #(
             2'd2:    size_mask = 8'h0F;
             default: size_mask = 8'hFF;
         endcase
-        st_wide  = {64'd0, m_fpmem ? fpr[m_inst[24:20]] : m_b} << {ea[2:0], 3'd0};
+        st_wide  = {64'd0, m_fpmem ? f_rs2 : m_b} << {ea[2:0], 3'd0};
         st_strb  = {8'd0, size_mask} << ea[2:0];
         sb_wdata = half ? st_wide[127:64] : st_wide[63:0];
         sb_wstrb = half ? st_strb[15:8]   : st_strb[7:0];
@@ -433,9 +438,9 @@ module omnibus_rv64_cpu #(
     // vfmv.s.f, vfmv.v.f and vfmerge take an FP register; a single that is not NaN-boxed reads as NaN
     logic         is_opfvf;
     logic [63:0]  v_scalar_in, f_rs1, f_rs2, f_rs3;
-    assign f_rs1       = fpr[m_inst[19:15]];
-    assign f_rs2       = fpr[m_inst[24:20]];
-    assign f_rs3       = fpr[m_inst[31:27]];
+    assign f_rs1       = (fpu_fwe && fpu_tag[4:0] == m_inst[19:15]) ? fpu_res : fpr[m_inst[19:15]];
+    assign f_rs2       = (fpu_fwe && fpu_tag[4:0] == m_inst[24:20]) ? fpu_res : fpr[m_inst[24:20]];
+    assign f_rs3       = (fpu_fwe && fpu_tag[4:0] == m_inst[31:27]) ? fpu_res : fpr[m_inst[31:27]];
     assign is_opfvf    = (m_inst[6:0] == 7'b1010111) && (f3 == 3'b101);
     assign v_scalar_in = !is_opfvf ? m_a : (vsew == 2'd2 && f_rs1[63:32] != 32'hFFFF_FFFF) ? 64'h7FC0_0000 : f_rs1;
 
@@ -452,17 +457,21 @@ module omnibus_rv64_cpu #(
     // ------------------------------------------------------------------ floating point
     logic [2:0]  frm;
     logic [4:0]  fflags, fpu_flags;
-    logic        fpu_start, fpu_done, fp_uses_rm, fp_rm_bad;
+    logic        fpu_start, fpu_ready, fpu_issue, fpu_done, fpu_early, fpu_busy, fpu_fwe, fp_uses_rm, fp_rm_bad;
+    logic [5:0]  fpu_tag;                                // {vector element, scalar destination}
+    logic [63:0] fpu_eres;
+    logic [4:0]  fpu_eflags;
     logic [2:0]  fp_rm;
     logic [31:0] fpu_op;
     logic [63:0] fpu_a, fpu_b, fpu_c, fpu_x, fpu_res;
-    logic [3:0]  ve;                                     // vector element being computed
+    logic [4:0]  ve;                                     // next vector element to send
+    logic [3:0]  vr;                                     // next vector element to come back
     logic [63:0] e_s2, e_s1, e_d;
     logic        v_dbl, v_cmp, v_cmp_not, ve_last;
     logic [5:0]  vf6;
     assign vf6     = m_inst[31:26];
     assign v_dbl   = (vsew == 2'd3);
-    assign ve_last = ({3'd0, ve} + 7'd1 == vl);
+    assign ve_last = ({3'd0, vr} + 7'd1 == vl);
     assign v_cmp   = (vf6[5:3] == 3'b011);
     assign v_cmp_not = (vf6 == 6'b011100);               // vmfne = not vmfeq
 
@@ -472,9 +481,9 @@ module omnibus_rv64_cpu #(
             e_s1 = vs1_data[{ve[2:0], 6'd0} +: 64];
             e_d  = v_sdata[{ve[2:0], 6'd0} +: 64];
         end else begin
-            e_s2 = {32'hFFFF_FFFF, vs2_data[{ve, 5'd0} +: 32]};
-            e_s1 = {32'hFFFF_FFFF, vs1_data[{ve, 5'd0} +: 32]};
-            e_d  = {32'hFFFF_FFFF, v_sdata[{ve, 5'd0} +: 32]};
+            e_s2 = {32'hFFFF_FFFF, vs2_data[{ve[3:0], 5'd0} +: 32]};
+            e_s1 = {32'hFFFF_FFFF, vs1_data[{ve[3:0], 5'd0} +: 32]};
+            e_d  = {32'hFFFF_FFFF, v_sdata[{ve[3:0], 5'd0} +: 32]};
         end
         if (f3[2]) e_s1 = f_rs1;
     end
@@ -531,19 +540,42 @@ module omnibus_rv64_cpu #(
                        m_inst[31:27] == 5'b11110);
         fp_rm_bad  = fp_uses_rm && ((fp_rm > 3'b100) || (m_cls == C_VFP && frm > 3'b100));
     end
-    omnibus_fpu u_fpu (
-        .clk(clk), .rst_n(rst_n), .flush_i(trap), .start_i(fpu_start), .op_i(fpu_op), .rm_i(fp_rm),
-        .a_i(fpu_a), .b_i(fpu_b), .c_i(fpu_c), .x_i(fpu_x), .done_o(fpu_done), .result_o(fpu_res), .flags_o(fpu_flags)
+    assign fpu_issue = fpu_start && fpu_ready;
+    assign fpu_fwe   = fpu_done && !fpu_tag[5];
+    omnibus_fpu #(.TAGW(6)) u_fpu (
+        .clk(clk), .rst_n(rst_n), .valid_i(fpu_start), .ready_o(fpu_ready),
+        .early_i(m_cls == C_FP && m_wr_op), .tag_i({m_cls == C_VFP, m_inst[11:7]}), .op_i(fpu_op), .rm_i(fp_rm),
+        .a_i(fpu_a), .b_i(fpu_b), .c_i(fpu_c), .x_i(fpu_x),
+        .valid_o(fpu_done), .tag_o(fpu_tag), .result_o(fpu_res), .flags_o(fpu_flags),
+        .early_valid_o(fpu_early), .early_result_o(fpu_eres), .early_flags_o(fpu_eflags), .busy_o(fpu_busy)
     );
+
+    // FP registers with a result on its way. An instruction that reads or writes one waits in MEM;
+    // a result that arrives this cycle can be read this cycle.
+    logic [31:0] fbusy, fbusy_now;
+    logic        fr1, fr2, fr3, fwr, fp_wait, is_fma;
+    assign is_fma    = (m_inst[6:4] == 3'b100);
+    assign fbusy_now = fbusy & ~(fpu_fwe ? (32'd1 << fpu_tag[4:0]) : 32'd0);
+    assign fr1 = (m_cls == C_FP && (is_fma || !(m_inst[31:27] == 5'b11010 || m_inst[31:27] == 5'b11110))) ||
+                 (m_cls == C_VFP && f3[2]) || (m_cls == C_VALU && is_opfvf);
+    assign fr2 = (m_cls == C_FP && (is_fma || m_inst[31:30] == 2'b00 || m_inst[31:27] == 5'b10100)) || (m_cls == C_STORE && m_fpmem);
+    assign fr3 = (m_cls == C_FP) && is_fma;
+    assign fwr = (m_cls == C_FP && !m_wr_op) || (m_cls == C_LOAD && m_fpmem) || (m_cls == C_VALU && f3 == 3'b001);
+    assign fp_wait = (fr1 && fbusy_now[m_inst[19:15]]) || (fr2 && fbusy_now[m_inst[24:20]]) ||
+                     (fr3 && fbusy_now[m_inst[31:27]]) || (fwr && fbusy_now[m_inst[11:7]]);
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) fbusy <= 32'd0;
+        else        fbusy <= fbusy_now | ((fpu_issue && m_cls == C_FP && !m_wr_op) ? (32'd1 << m_inst[11:7]) : 32'd0);
+    end
 
     // Elements collect here, so a destination that overlaps a source is safe.
     logic [511:0] vfp_buf;
     always_comb begin
         vfp_wdata = vfp_buf;
         vfp_wmask = '0;
-        if (v_cmp)      vfp_wdata[{5'd0, ve}] = fpu_res[0] ^ v_cmp_not;
-        else if (v_dbl) vfp_wdata[{ve[2:0], 6'd0} +: 64] = fpu_res;
-        else            vfp_wdata[{ve, 5'd0} +: 32] = fpu_res[31:0];
+        if (v_cmp)      vfp_wdata[{5'd0, vr}] = fpu_res[0] ^ v_cmp_not;
+        else if (v_dbl) vfp_wdata[{vr[2:0], 6'd0} +: 64] = fpu_res;
+        else            vfp_wdata[{vr, 5'd0} +: 32] = fpu_res[31:0];
         for (int k = 0; k < 16; k = k + 1)
             if (k < vl) begin
                 if (v_cmp)      vfp_wmask[k] = 1'b1;
@@ -552,9 +584,12 @@ module omnibus_rv64_cpu #(
             end
     end
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin ve <= 4'd0; vfp_buf <= '0; end
-        else if (trap || m_ready) ve <= 4'd0;
-        else if (m_cls == C_VFP && fpu_done) begin ve <= ve + 4'd1; vfp_buf <= vfp_wdata; end
+        if (!rst_n) begin ve <= 5'd0; vr <= 4'd0; vfp_buf <= '0; end
+        else if (trap || m_ready) begin ve <= 5'd0; vr <= 4'd0; end
+        else if (m_cls == C_VFP) begin
+            if (fpu_issue) ve <= ve + 5'd1;
+            if (fpu_done && fpu_tag[5]) begin vr <= vr + 4'd1; vfp_buf <= vfp_wdata; end
+        end
     end
 
     // vset{i}vl{i}
@@ -698,15 +733,15 @@ module omnibus_rv64_cpu #(
         end
     end
     // FP operations whose result goes to an integer register
-    logic m_wr_op;
     assign m_wr_op = (m_inst[6:0] == 7'b1010011) && (m_inst[31:27] == 5'b10100 || m_inst[31:27] == 5'b11000 || m_inst[31:27] == 5'b11100);
     assign trap = m_valid && !d_pend && (take_irq || exc_now);
 
     always_comb begin
         m_done = 1'b1; d_req = 1'b0; d_kind = K_LINE; sb_push = 1'b0;
         v_alu_we = 1'b0; v_ld_we = 1'b0; late_val = m_res;
-        fpu_start = 1'b0; vfp_we = 1'b0; fpr_we = 1'b0; fpr_wdata = fpu_res;
-        if (m_valid && !trap) begin
+        fpu_start = 1'b0; vfp_we = 1'b0; fpr_we = 1'b0; fpr_wdata = ld_val;
+        if (m_valid && !trap && fp_wait) m_done = 1'b0;
+        else if (m_valid && !trap) begin
             case (m_cls)
                 C_LOAD: begin
                     late_val = ld_val;
@@ -721,14 +756,13 @@ module omnibus_rv64_cpu #(
                     fpr_wdata = f3[0] ? ld_val : {32'hFFFF_FFFF, ld_val[31:0]};
                 end
                 C_FP: begin
-                    fpu_start = 1'b1;
-                    m_done    = fpu_done;
-                    late_val  = fpu_res;
-                    fpr_we    = fpu_done && !m_wr_op;
+                    fpu_start = !started;
+                    m_done    = m_wr_op ? fpu_early : fpu_ready;
+                    late_val  = fpu_eres;
                 end
                 C_VFP: if (vl != 7'd0) begin
-                    fpu_start = 1'b1;
-                    m_done    = fpu_done && ve_last;
+                    fpu_start = ({2'd0, ve} != vl);
+                    m_done    = fpu_done && fpu_tag[5] && ve_last;
                     vfp_we    = m_done;
                 end
                 C_STORE: begin
@@ -765,6 +799,7 @@ module omnibus_rv64_cpu #(
                 C_SYS: begin
                     late_val = csr_rd;
                     if (is_csr && csr_a == 12'h7C0) m_done = sb_empty;     // switch ordering on an empty buffer
+                    if (is_csr && (csr_a == 12'h001 || csr_a == 12'h003)) m_done = !fpu_busy;   // flags still to come
                     if (m_inst == 32'h1050_0073) m_done = irq_any;         // wfi
                 end
                 default: ;
@@ -799,7 +834,7 @@ module omnibus_rv64_cpu #(
                 half <= 1'b1; ld_lo <= ld_dword; started <= 1'b1;
             end
             if (m_cls == C_STORE && sb_push && crosses && !half) begin half <= 1'b1; started <= 1'b1; end
-            if (m_cls == C_FP || m_cls == C_VFP) started <= 1'b1;
+            if (fpu_issue) started <= 1'b1;
             if (is_vmem && d_ack) begin beat <= beat + 2'd1; started <= 1'b1; end
         end
     end
@@ -833,7 +868,8 @@ module omnibus_rv64_cpu #(
                     default: ;
                 endcase
             end
-            if (fpu_start && fpu_done) begin fflags <= fflags | fpu_flags; ms_fs <= 2'b11; end
+            if (fpu_done || fpu_early) fflags <= fflags | (fpu_done ? fpu_flags : 5'd0) | (fpu_early ? fpu_eflags : 5'd0);
+            if (fpu_issue) ms_fs <= 2'b11;
             if (fpr_we) ms_fs <= 2'b11;
             if (vfp_we || v_alu_we || v_ld_we || (m_valid && m_done && !trap && m_cls == C_VSET)) ms_vs <= 2'b11;
             if (m_valid && m_done && !trap && m_cls == C_VSET) begin

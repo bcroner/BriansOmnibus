@@ -25,6 +25,12 @@ foreach(b isa_ext:isa_extensions decoder:core mmu:core vector_bridge:vector_brid
     add_test(NAME rtl.${n} COMMAND tb_${n})
 endforeach()
 
+add_executable(tb_fpu sim/tb_fpu.cpp)
+target_include_directories(tb_fpu PRIVATE ${CMAKE_SOURCE_DIR}/common)
+target_compile_options(tb_fpu PRIVATE -frounding-math)
+verilate(tb_fpu PREFIX Vomnibus_fpu TOP_MODULE omnibus_fpu VERILATOR_ARGS ${VFLAGS} SOURCES core/omnibus_fpu.sv)
+add_test(NAME rtl.fpu_pipeline COMMAND tb_fpu)
+
 set(E2E ${CMAKE_SOURCE_DIR}/tools/e2e.sh)
 set(SIM $<TARGET_FILE:omnibus_sim>)
 foreach(t must_fail flags tso smc smp dev fpu)

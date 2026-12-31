@@ -70,7 +70,7 @@ static uint32_t flt(void) {
     }
 }
 static uint64_t boxed(void) { uint64_t v = flt(); return rnd(&seed) %% 16 ? v | 0xFFFFFFFF00000000ull : v; }   // sometimes not a valid single
-static uint64_t vm[8] __attribute__((aligned(64)));
+static uint64_t vm[8] __attribute__((aligned(64))), out[40];
 static void fill(int single) { for (int i = 0; i < 8; ++i) vm[i] = single ? flt() | (uint64_t)flt() << 32 : dbl(); }
 static void show(const char *n) { put_str(n); put_str(" "); put_hex(h); put_str("\\n"); }
 int main(int hart) {
@@ -98,4 +98,30 @@ for k, (sew, vl, rm, d, ins) in enumerate(vector):
     __asm__ volatile("fmv.d.x ft0, %2\\n fmv.d.x ft3, x0\\n vsetivli x0, {vl}, e{sew}, m1, tu, mu\\n {ins}\\n csrr %1, fflags\\n fmv.x.d %0, ft3\\n vsetivli x0, 8, e64, m1, tu, mu\\n vse64.v v{d}, (%3)"
         : "=&r"(f), "=&r"(fl) : "r"(a), "r"(vm) : "ft0", "ft3", "memory");
     mix(f); mix(fl); for (int j = 0; j < 8; ++j) mix(vm[j]); show("{ins} e{sew} vl{vl}");''')
+# Dependent instruction streams on six FP registers: every hazard between the FP pipeline, loads,
+# stores, integer results, vector operands and fflags reads. Two integer registers feed the checksum.
+F = [f'ft{i}' for i in range(6)]
+def stream(n):
+    out = []
+    for _ in range(n):
+        d, a, b, c = (r.choice(F) for _ in range(4)); k = r.randrange(26); off = 8 * r.randrange(8); t = r.choice(('t1', 't2'))
+        p = r.choice('dddds')
+        if k < 9:    out.append(f"{r.choice(('fadd', 'fsub', 'fmul', 'fadd', 'fmul', 'fmin', 'fsgnjx'))}.{p} {d}, {a}, {b}")
+        elif k < 13: out.append(f"{r.choice(('fmadd', 'fmsub', 'fnmadd', 'fnmsub'))}.{p} {d}, {a}, {b}, {c}")
+        elif k < 14: out.append(r.choice((f'fdiv.{p} {d}, {a}, {b}', f'fsqrt.{p} {d}, {a}')))
+        elif k < 18: out.append(f'fld {d}, {off}(%0)')
+        elif k < 20: out.append(f'fsd {a}, {off}(%1)')
+        elif k < 21: out.append(f'flw {d}, {off}(%0)')
+        elif k < 23: out.append(r.choice((f'feq.d t0, {a}, {b}', f'flt.d t0, {a}, {b}', f'fcvt.l.d t0, {a}', f'fclass.d t0, {a}', f'fmv.x.d t0, {a}'))); out.append(f'add {t}, {t}, t0')
+        elif k < 24: out.append(f'fcvt.d.l {d}, {t}')
+        elif k < 25: out += ['csrr t0, fflags', f'add {t}, {t}, t0']
+        else:        out.append(r.choice((f'vfadd.vf v2, v2, {a}', f'vfmv.f.s {d}, v2', f'vfmv.s.f v2, {a}', f'vfmacc.vv v3, v2, v1')))
+    return out
+for k in range(40):
+    body = '\\n '.join([f'fld {f}, {8 * i}(%0)' for i, f in enumerate(F)] + stream(60) + [f'fsd {f}, {64 + 8 * i}(%1)' for i, f in enumerate(F)]
+                       + ['sd t1, 112(%1)', 'sd t2, 120(%1)', 'csrr t0, fflags', 'sd t0, 128(%1)', 'addi t0, %1, 136', 'vse64.v v2, (t0)', 'addi t0, %1, 200', 'vse64.v v3, (t0)'])
+    print(f'''    fill(0); csr_write(fcsr, {r.randrange(5)} << 5); for (int j = 0; j < 40; ++j) out[j] = 0;
+    __asm__ volatile("li t1, 0\\n li t2, 0\\n vsetivli x0, 8, e64, m1, tu, mu\\n vle64.v v1, (%0)\\n vle64.v v2, (%0)\\n vle64.v v3, (%0)\\n {body}"
+        :: "r"(vm), "r"(out) : "t0", "t1", "t2", "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "memory");
+    for (int j = 0; j < 33; ++j) mix(out[j]); show("stream {k}");''')
 print('    put_str("[PASS] floating-point program\\n");\n    return 0;\n}')
