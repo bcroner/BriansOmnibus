@@ -10,8 +10,8 @@ AWK='BEGIN { for (i = 0; i < 2000; i++) s += (i % 2 ? -1 : 1) / (2 * i + 1); pri
 CMDS=("uname -srm" "grep -c ^processor /proc/cpuinfo" "awk '$AWK'" "seq 1 200 | sort -rn | head -3 | tr '\n' ' '; echo" "grep -E 'ttyS|timer' /proc/interrupts" "poweroff -f")
 if [ "${XOMNIBUS:-0}" = 1 ]; then              # an image built with LIFT=...: run the X-Omnibus programs too
     if [ "$SIM" = qemu ]; then X=("/omnibus/xomni 1 1")
-    else X=("/omnibus/gcd; printf 'gcd %s\\012' \$?" "/omnibus/xlate-x86 > /tmp/x & /omnibus/xlate-arm > /tmp/a & /omnibus/xomni ${WORKERS:-4} ${ROUNDS:-8}; wait"
-            "for i in x86 arm; do f=/tmp/\${i%86}; f=\${f%rm}; md5sum < \$f | cut -d' ' -f1 | cmp - /omnibus/xlate-\$i.md5 && printf '%s %s\\012' \$i identical; done"); fi
+    else X=("/omnibus/gcd; printf 'gcd %s\\012' \$?" "/omnibus/xlate-x86 > /tmp/x86 & /omnibus/xlate-arm > /tmp/arm & /omnibus/xomni ${WORKERS:-4} ${ROUNDS:-8}; wait"
+            "for i in x86 arm; do [ \$(md5sum < /tmp/\$i | cut -d' ' -f1) = \$(cat /omnibus/xlate-\$i.md5) ] && printf '%s %s\\012' \$i identical; done"); fi
     CMDS=("${CMDS[@]:0:5}" "${X[@]}" "poweroff -f")
 fi
 IN="$(printf '%s\\n' "${CMDS[@]}" | sed "s/tr '\\\\n'/tr '\\\\012'/")"
