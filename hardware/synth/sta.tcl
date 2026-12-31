@@ -1,5 +1,6 @@
 # OpenSTA: register-to-register timing of a synthesized netlist, before placement (no wires).
-#   TOP=<module> PS=<clock period, ps> DIR=<work dir of synth.sh> sta -exit sta.tcl
+#   TOP=<module> PS=<clock period, ps> DIR=<work dir of synth.sh> sta -exit sta.tcl          (or openroad -exit, with LEFS="tech.lef cells.lef")
+if {[info exists ::env(LEFS)]} { foreach f $::env(LEFS) { read_lef $f } }        ;# only the openroad binary needs these
 read_liberty $::env(DIR)/cells.lib
 read_verilog $::env(DIR)/netlist.v
 link_design $::env(TOP)

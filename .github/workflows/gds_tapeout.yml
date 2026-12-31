@@ -32,7 +32,8 @@ jobs:
         shell: bash
         run: |
           source /OpenROAD-flow-scripts/env.sh
-          STA=$(command -v sta || find /OpenROAD-flow-scripts/tools /opt /usr/local -name sta -type f -perm -u+x 2>/dev/null | head -1); echo "sta: $STA"
+          export LEFS="$(ls /OpenROAD-flow-scripts/flow/platforms/sky130hd/lef/sky130_fd_sc_hd.tlef) /OpenROAD-flow-scripts/flow/platforms/sky130hd/lef/sky130_fd_sc_hd_merged.lef"
+          STA=$(command -v openroad || find /OpenROAD-flow-scripts/tools -name openroad -type f -perm -u+x | head -1); echo "timing with $STA"
           LIB=/OpenROAD-flow-scripts/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
           hardware/synth/synth.sh $DESIGN_NAME $LIB $PWD/work
           TOP=$DESIGN_NAME PS=$CLOCK_PS DIR=$PWD/work "$STA" -exit hardware/synth/sta.tcl | tee synth-timing.txt | tail -2
@@ -68,7 +69,8 @@ jobs:
         shell: bash
         run: |
           source /OpenROAD-flow-scripts/env.sh
-          STA=$(command -v sta || find /OpenROAD-flow-scripts/tools /opt /usr/local -name sta -type f -perm -u+x 2>/dev/null | head -1); echo "sta: $STA"
+          export LEFS="$(ls /OpenROAD-flow-scripts/flow/platforms/sky130hd/lef/sky130_fd_sc_hd.tlef) /OpenROAD-flow-scripts/flow/platforms/sky130hd/lef/sky130_fd_sc_hd_merged.lef"
+          STA=$(command -v openroad || find /OpenROAD-flow-scripts/tools -name openroad -type f -perm -u+x | head -1); echo "timing with $STA"
           LIB=/OpenROAD-flow-scripts/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
           hardware/synth/synth.sh omnibus_rv64_cpu $LIB $PWD/work
           TOP=omnibus_rv64_cpu PS=14000 DIR=$PWD/work "$STA" -exit hardware/synth/sta.tcl | tee timing.txt | tail -60
