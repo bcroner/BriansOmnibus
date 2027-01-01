@@ -132,49 +132,13 @@ module omnibus_vector_unit (
                 end else begin : g_x1
                     assign xt = vs2[e*W +: W];
                 end
-                logic [W-1:0]   p_ll;                      // low half x low half
-                logic [W/2-1:0] p_lh, p_hl;                // the crossed halves, as far as they count
-                always_ff @(posedge clk) if (step == 3'd2) begin
-                    p_ll <= W'(a[W/2-1:0]) * W'(b[W/2-1:0]);
-                    p_lh <= a[W/2-1:0] * b[W-1:W/2];
-                    p_hl <= a[W-1:W/2] * b[W/2-1:0];
-                end
                 assign a = vs2[e*W +: W];
                 assign b = op1[e*W +: W];
-                always_comb begin
-                    case (f6[2:0])
-                        3'd0:    m = (a == b);
-                        3'd1:    m = (a != b);
-                        3'd2:    m = (a < b);
-                        3'd3:    m = ($signed(a) < $signed(b));
-                        3'd4:    m = (a <= b);
-                        3'd5:    m = ($signed(a) <= $signed(b));
-                        3'd6:    m = (a > b);
-                        default: m = ($signed(a) > $signed(b));
-                    endcase
-                    r = a + b;
-                    if (is_mul) r = p_ll + {p_lh + p_hl, {(W/2){1'b0}}};
-                    else if (is_ext) r = xt;
-                    else case (f6)
-                        6'b000010: r = a - b;
-                        6'b000011: r = b - a;
-                        6'b000100: r = (a < b) ? a : b;
-                        6'b000101: r = ($signed(a) < $signed(b)) ? a : b;
-                        6'b000110: r = (a < b) ? b : a;
-                        6'b000111: r = ($signed(a) < $signed(b)) ? b : a;
-                        6'b001001: r = a & b;
-                        6'b001010: r = a | b;
-                        6'b001011: r = a ^ b;
-                        6'b010111: r = (is_merge && !vrf0_mask[e]) ? a : b;
-                        6'b100101: r = a << b[$clog2(W)-1:0];
-                        6'b101000: r = a >> b[$clog2(W)-1:0];
-                        6'b101001: r = $signed(a) >>> b[$clog2(W)-1:0];
-                        6'b001110: r = (slid_up[e*W +: W] & ~up_keep[e*W +: W]) | (vd[e*W +: W] & up_keep[e*W +: W]);
-                        6'b001111: r = slid_dn[e*W +: W];
-                        6'b001100: r = (b < N) ? vs2[32'(b[$clog2(N)-1:0])*W +: W] : '0;   // vrgather.vv
-                        default:   r = a + b;
-                    endcase
-                end
+                omnibus_vector_element #(.W(W)) u_el (
+                    .clk(clk), .latch(step == 3'd2), .f6(f6), .is_mul(is_mul), .is_ext(is_ext), .pick_a(is_merge && !vrf0_mask[e]),
+                    .a(a), .b(b), .ext(xt), .up((slid_up[e*W +: W] & ~up_keep[e*W +: W]) | (vd[e*W +: W] & up_keep[e*W +: W])),
+                    .dn(slid_dn[e*W +: W]), .gather((b < N) ? vs2[32'(b[$clog2(N)-1:0])*W +: W] : '0), .r(r), .m(m)
+                );
                 assign res[s][e*W +: W] = r;
                 assign msk[s][e]        = m;
             end
@@ -253,5 +217,77 @@ module omnibus_vector_unit (
             for (int k = 0; k < 64; k = k + 1)
                 if (g_strb[k]) vrf[g_addr][k*8 +: 8] <= g_wdata[k*8 +: 8];
         end
+    end
+endmodule
+
+// One element of a vector integer operation. Combinational but for multiplication, whose partial
+// products are held when `latch` is high and summed in the step after.
+module omnibus_vector_element #(
+    parameter int W = 64
+)(
+    input  logic         clk,
+    input  logic         latch,
+    input  logic [5:0]   f6,
+    input  logic         is_mul,
+    input  logic         is_ext,
+    input  logic         pick_a,            // vmerge: the mask bit is 0
+    input  logic [W-1:0] a,                 // vs2
+    input  logic [W-1:0] b,                 // vs1, scalar or immediate
+    input  logic [W-1:0] ext,               // already extended, shifted or gathered elsewhere
+    input  logic [W-1:0] up,
+    input  logic [W-1:0] dn,
+    input  logic [W-1:0] gather,
+    output logic [W-1:0] r,
+    output logic         m                  // comparison
+);
+    logic [W-1:0]   p_ll;                   // low half x low half
+    logic [W/2-1:0] p_lh, p_hl;             // the crossed halves, as far as they count
+    always_ff @(posedge clk) if (latch) begin
+        p_ll <= W'(a[W/2-1:0]) * W'(b[W/2-1:0]);
+        p_lh <= a[W/2-1:0] * b[W-1:W/2];
+        p_hl <= a[W-1:W/2] * b[W/2-1:0];
+    end
+    logic         eq, ltu, lts;
+    logic [W:0]   dif;
+    logic [W-1:0] sum, rev;
+    assign dif = {1'b0, a} - {1'b0, b};
+    assign eq  = (a == b);
+    assign ltu = dif[W];
+    assign lts = (a[W-1] != b[W-1]) ? a[W-1] : dif[W];
+    assign sum = is_mul ? p_ll + {p_lh + p_hl, {(W/2){1'b0}}} : a + b;
+    assign rev = b - a;
+    always_comb begin
+        case (f6[2:0])
+            3'd0:    m = eq;
+            3'd1:    m = !eq;
+            3'd2:    m = ltu;
+            3'd3:    m = lts;
+            3'd4:    m = ltu || eq;
+            3'd5:    m = lts || eq;
+            3'd6:    m = !(ltu || eq);
+            default: m = !(lts || eq);
+        endcase
+        r = sum;
+        if (is_mul) r = sum;
+        else if (is_ext) r = ext;
+        else case (f6)
+            6'b000010: r = dif[W-1:0];
+            6'b000011: r = rev;
+            6'b000100: r = ltu ? a : b;
+            6'b000101: r = lts ? a : b;
+            6'b000110: r = ltu ? b : a;
+            6'b000111: r = lts ? b : a;
+            6'b001001: r = a & b;
+            6'b001010: r = a | b;
+            6'b001011: r = a ^ b;
+            6'b010111: r = pick_a ? a : b;
+            6'b100101: r = a << b[$clog2(W)-1:0];
+            6'b101000: r = a >> b[$clog2(W)-1:0];
+            6'b101001: r = $signed(a) >>> b[$clog2(W)-1:0];
+            6'b001110: r = up;
+            6'b001111: r = dn;
+            6'b001100: r = gather;
+            default:   r = sum;
+        endcase
     end
 endmodule
