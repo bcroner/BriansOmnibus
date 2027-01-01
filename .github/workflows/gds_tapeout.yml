@@ -8,7 +8,7 @@ on:
         default: omnibus_fpu
       clock_ps:
         description: Clock period, picoseconds
-        default: "14000"
+        default: "11000"
   push:
     paths:
       - 'hardware/core/**'
@@ -25,7 +25,7 @@ jobs:
       options: --user root
     env:
       DESIGN_NAME: ${{ inputs.pnr_design || 'omnibus_fpu' }}
-      CLOCK_PS: ${{ inputs.clock_ps || '14000' }}
+      CLOCK_PS: ${{ inputs.clock_ps || '11000' }}
     steps:
       - uses: actions/checkout@v5
       - name: Synthesize
@@ -73,7 +73,7 @@ jobs:
           STA=$(command -v openroad || find /OpenROAD-flow-scripts/tools -name openroad -type f -perm -u+x | head -1); echo "timing with $STA"
           LIB=/OpenROAD-flow-scripts/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
           hardware/synth/synth.sh omnibus_rv64_cpu $LIB $PWD/work
-          TOP=omnibus_rv64_cpu PS=14000 DIR=$PWD/work "$STA" -exit hardware/synth/sta.tcl | tee timing.txt | tail -60
+          TOP=omnibus_rv64_cpu PS=11000 DIR=$PWD/work "$STA" -exit hardware/synth/sta.tcl | tee timing.txt | tail -60
       - uses: actions/upload-artifact@v4
         if: always()
         with:
