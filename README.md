@@ -76,18 +76,18 @@ The hart has been taken to SkyWater 130 nm standard cells with open tools (Yosys
 | | How far | Clock | Area |
 | :--- | :--- | ---: | ---: |
 | FPU | placed and routed: 0 design-rule and 0 antenna violations in the router | 90.7 MHz | 0.45 mm² |
-| Whole hart | placed, buffered, clock tree built; wire delays **estimated** | 62 MHz | 10.1 mm² of cells |
+| Whole hart | placed, clock tree built, globally routed; wire delays **estimated** | 66 MHz | 10.3 mm² of cells |
 
 - Cells alone, without wires, the longest path inside any single block is under 9 ns. What limits the whole hart is signals travelling between blocks: the worst one runs from the memory stage into the page-table walker.
 - **The gates do what the RTL does.** With the hart replaced by its synthesized netlist, the SoC passes all 135 riscv-tests that run in physical memory, and two random vector and two random floating-point programs give QEMU's results exactly. Linux has not been booted on the gates: that would take days to simulate.
-- **What this is not.** There is no whole-hart layout that has passed routing and sign-off, no slow-corner timing, and nothing has been manufactured. The two 4 KB caches are made of flip-flops, not SRAM, and take a third of the area. The four-hart SoC around the hart has not been synthesized.
+- **What this is not.** **The whole hart has no finished layout.** Global routing completed with slight congestion; detailed routing of its million cells ran out of time on a GitHub runner (4 cores, 3.5 hours) in its first passes, still far from clean, so it is not known whether it would finish. There is also no slow-corner timing, and nothing has been manufactured. The two 4 KB caches are made of flip-flops, not SRAM, and take a third of the area. The four-hart SoC around the hart has not been synthesized.
 
 ```bash
 hardware/synth/synth.sh omnibus_rv64_cpu sky130_fd_sc_hd__tt_025C_1v80.lib work      # area and longest paths
 hardware/synth/gatesim.sh work                                                       # a simulator with that netlist as the hart
 ```
 
-`.github/workflows/gds_tapeout.yml` does the placement and routing. Routing the whole hart takes hours, so it runs only when started by hand.
+`.github/workflows/gds_tapeout.yml` does the placement and routing. Trying to route the whole hart takes hours, so that runs only when started by hand.
 
 ## Use
 
