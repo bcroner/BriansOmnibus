@@ -1,12 +1,13 @@
 // IEEE 754 single and double floating-point unit for RV64F, RV64D and the vector elements.
 //
 // The arithmetic comes from BriansRISCV (rtl/backend/fpu.sv, commit 91030e2), split here into an
-// operand register and a pipeline of eight registered stages that accepts one operation per cycle:
+// operand register and a pipeline of nine registered stages that accepts one operation per cycle:
 //
 //   E1  unpack, normalize subnormals          E4  add or subtract
-//   E2  partial products; specials, compares  E5  normalize
-//   EM  sum the partial products              E6  shift results below the normal range
-//   E3  compare exponents, align              E7  round, pack, flags
+//   E2  partial products; specials, compares  E5  normalize, in steps of 32 bits and more
+//   EM  sum the products; compare exponents   EN  normalize, in steps below 32 bits
+//   E3  align                                 E6  shift results below the normal range
+//                                             E7  round, pack, flags
 //
 // With early_i set, a compare, classify, move or conversion to an integer register leaves on the
 // separate early port instead, four or six cycles after it went in.
@@ -363,6 +364,20 @@ module omnibus_fpu #(
     end
     // ================================================================ EM: sum of the partial products
     logic [105:0]       pr;
+    logic               swp3;                    // the addend is the larger operand
+    logic [8:0]         dd3;                     // how far to shift the smaller one; 256 = all the way out
+    logic signed [16:0] pc, cp;
+    logic               pz, cz;
+    assign pz = !usem && (pmm == 128'd0);        // a product that is used is never zero
+    assign cz = (cmm == 128'd0);
+    assign pc = {pem[15], pem} - {cem[15], cem};
+    assign cp = {cem[15], cem} - {pem[15], pem};
+    always_ff @(posedge clk) if (vm) begin
+        swp3 <= !cz && (pz || pc[16]);
+        if (pz || cz)    dd3 <= 9'd0;
+        else if (pc[16]) dd3 <= (cp[15:8] != 8'd0) ? 9'd256 : {1'b0, cp[7:0]};
+        else             dd3 <= (pc[15:8] != 8'd0) ? 9'd256 : {1'b0, pc[7:0]};
+    end
     assign pr = {q_hh, q_ll} + {26'd0, q_lh, 27'd0} + {26'd0, q_hl, 27'd0};
     always_ff @(posedge clk) if (vm) begin
         ea3 <= eam; byp3 <= bypm; int3 <= intm; d3 <= dm; ps3 <= psm; cs3 <= csm; tag3 <= tagm; rm3 <= rmm; ity3 <= itym;
@@ -387,28 +402,26 @@ module omnibus_fpu #(
         else        v4 <= v3 && !(ea3 && byp3);
     end
     always_ff @(posedge clk) if (v3) begin
-        logic               swp;
-        logic signed [15:0] e1, e2;
-        logic [127:0]       m2;
-        logic [256:0]       full;
+        logic [256:0]       t;
+        logic               low;
         logic [127:0]       X;
-        int                 dd, sh;
+        int                 sh;
         ea4 <= ea3; byp4 <= byp3; int4 <= int3; d4 <= d3; tag4 <= tag3; rm4 <= rm3; ity4 <= ity3; res4 <= res3; fl4 <= fl3; ua4 <= ua3;
-        swp = (cm3 != 128'd0) && (pm3 == 128'd0 || ce3 > pe3);
-        A4  <= swp ? cm3 : pm3;
-        e1  = swp ? ce3 : pe3;
-        m2  = swp ? pm3 : cm3;
-        e2  = swp ? pe3 : ce3;
-        e4  <= e1;
-        sa4 <= swp ? cs3 : ps3;
-        sb4 <= swp ? ps3 : cs3;
-        full = {1'b0, m2, 128'd0};
-        dd   = (m2 == 128'd0) ? 0 : int'(e1) - int'(e2);
-        if (dd >= 256) B4 <= {256'd0, 1'b1};
-        else begin
-            B4    <= full >> dd;
-            B4[0] <= ((full >> dd) & 257'd1) != 257'd0 || ((full & ((257'd1 << dd) - 257'd1)) != 257'd0);
-        end
+        A4  <= swp3 ? cm3 : pm3;
+        e4  <= swp3 ? ce3 : pe3;
+        sa4 <= swp3 ? cs3 : ps3;
+        sb4 <= swp3 ? ps3 : cs3;
+        // shift right in log2 steps, remembering whether a 1 fell out
+        t = {1'b0, swp3 ? pm3 : cm3, 128'd0}; low = 1'b0;
+        if (dd3[7]) begin low = low || (t[127:0] != 128'd0); t = t >> 128; end
+        if (dd3[6]) begin low = low || (t[63:0] != 64'd0);   t = t >> 64; end
+        if (dd3[5]) begin low = low || (t[31:0] != 32'd0);   t = t >> 32; end
+        if (dd3[4]) begin low = low || (t[15:0] != 16'd0);   t = t >> 16; end
+        if (dd3[3]) begin low = low || (t[7:0] != 8'd0);     t = t >> 8; end
+        if (dd3[2]) begin low = low || (t[3:0] != 4'd0);     t = t >> 4; end
+        if (dd3[1]) begin low = low || (t[1:0] != 2'd0);     t = t >> 2; end
+        if (dd3[0]) begin low = low || t[0];                 t = t >> 1; end
+        B4 <= dd3[8] ? 257'd1 : {t[256:1], t[0] || low};
         // FCVT.int
         sh   = int'(ua3.e) + 12;
         X    = (sh >= 0 && sh < 76) ? {75'd0, ua3.m} << sh : 128'd0;
@@ -489,21 +502,38 @@ module omnibus_fpu #(
     logic [2:0]         it_rm;
     logic [63:0]        it_m;
     logic signed [15:0] it_e;
+    logic               vn, bypn, dn, sn;
+    logic [TAGW-1:0]    tagn;
+    logic [2:0]         rmn;
+    logic [63:0]        resn;
+    logic [4:0]         fln;
+    logic signed [15:0] en;
+    logic [3:0]         lzn;                                   // in units of 32
+    logic [256:0]       Tn;
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) v6 <= 1'b0;
-        else        v6 <= (v5 && !ea5) || it_done;
+        if (!rst_n) begin vn <= 1'b0; v6 <= 1'b0; end
+        else        begin vn <= v5 && !ea5; v6 <= vn || it_done; end
     end
+    always_ff @(posedge clk) if (v5) begin
+        logic [3:0]   lz;                                      // in log2 steps, like norm53
+        logic [256:0] T;
+        T = S5; lz = 4'd0;
+        if (T[256:1]   == 256'd0) begin lz[3] = 1'b1; T = {T[0], 256'd0}; end
+        if (T[256:129] == 128'd0) begin lz[2] = 1'b1; T = {T[128:0], 128'd0}; end
+        if (T[256:193] == 64'd0)  begin lz[1] = 1'b1; T = {T[192:0], 64'd0}; end
+        if (T[256:225] == 32'd0)  begin lz[0] = 1'b1; T = {T[224:0], 32'd0}; end
+        Tn <= T;
+        en <= e5 + 16'sd1; lzn <= lz;
+        sn <= s5; dn <= d5; tagn <= tag5; rmn <= rm5; fln <= fl5; bypn <= byp5; resn <= res5;
+    end
+    // ================================================================ EN: the rest of the normalization
     always_ff @(posedge clk) begin
         if (it_done) begin
             byp6 <= 1'b0; d6 <= it_d; s6 <= it_s; st6 <= it_st; tag6 <= it_tag; rm6 <= it_rm; m6 <= it_m; e6 <= it_e; fl6 <= 5'd0; res6 <= 64'd0;
-        end else if (v5) begin
-            logic [8:0]   lz;                                  // in log2 steps, like norm53
+        end else if (vn) begin
+            logic [4:0]   lz;
             logic [256:0] T;
-            T = S5; lz = 9'd0;
-            if (T[256:1]   == 256'd0) begin lz[8] = 1'b1; T = {T[0], 256'd0}; end
-            if (T[256:129] == 128'd0) begin lz[7] = 1'b1; T = {T[128:0], 128'd0}; end
-            if (T[256:193] == 64'd0)  begin lz[6] = 1'b1; T = {T[192:0], 64'd0}; end
-            if (T[256:225] == 32'd0)  begin lz[5] = 1'b1; T = {T[224:0], 32'd0}; end
+            T = Tn; lz = 5'd0;
             if (T[256:241] == 16'd0)  begin lz[4] = 1'b1; T = {T[240:0], 16'd0}; end
             if (T[256:249] == 8'd0)   begin lz[3] = 1'b1; T = {T[248:0], 8'd0}; end
             if (T[256:253] == 4'd0)   begin lz[2] = 1'b1; T = {T[252:0], 4'd0}; end
@@ -511,10 +541,10 @@ module omnibus_fpu #(
             if (T[256]     == 1'b0)   begin lz[0] = 1'b1; T = {T[255:0], 1'b0}; end
             m6  <= T[256:193];
             st6 <= (T[192:0] != 193'd0);
-            e6  <= e5 + 16'sd1 - $signed({7'd0, lz});
-            s6  <= s5; d6 <= d5; tag6 <= tag5; rm6 <= rm5; fl6 <= fl5;
-            byp6 <= byp5 || (S5 == 257'd0);
-            res6 <= byp5 ? res5 : mk_zero(d5, rm5 == RDN);     // exact cancellation
+            e6  <= en - $signed({7'd0, lzn, lz});
+            s6  <= sn; d6 <= dn; tag6 <= tagn; rm6 <= rmn; fl6 <= fln;
+            byp6 <= bypn || !T[256];                           // still no leading 1: exact cancellation
+            res6 <= bypn ? resn : mk_zero(dn, rmn == RDN);
         end
     end
 
@@ -548,7 +578,18 @@ module omnibus_fpu #(
         else begin
             e7 <= 16'(emin);
             if (dsh >= 64) begin m7 <= 64'd0; st7 <= 1'b1; end
-            else begin m7 <= m6 >> dsh; st7 <= st6 || ((m6 & ((64'd1 << dsh) - 64'd1)) != 64'd0); end
+            else begin
+                logic [63:0] t;
+                logic        low;
+                t = m6; low = st6;
+                if (dsh[5]) begin low = low || (t[31:0] != 32'd0); t = t >> 32; end
+                if (dsh[4]) begin low = low || (t[15:0] != 16'd0); t = t >> 16; end
+                if (dsh[3]) begin low = low || (t[7:0] != 8'd0);   t = t >> 8; end
+                if (dsh[2]) begin low = low || (t[3:0] != 4'd0);   t = t >> 4; end
+                if (dsh[1]) begin low = low || (t[1:0] != 2'd0);   t = t >> 2; end
+                if (dsh[0]) begin low = low || t[0];               t = t >> 1; end
+                m7 <= t; st7 <= low;
+            end
         end
     end
 
@@ -662,7 +703,7 @@ module omnibus_fpu #(
         else if (it_done || (v2 && (is_div || is_sqrt) && byp)) hold <= 1'b0;
     end
     assign ready_o = !hold;
-    assign busy_o  = v1 || v2 || vm || v3 || v4 || v5 || v6 || v7 || valid_o || (ist != I_IDLE);
+    assign busy_o  = v1 || v2 || vm || v3 || v4 || v5 || vn || v6 || v7 || valid_o || (ist != I_IDLE);
 endmodule
 /* verilator lint_on WIDTHTRUNC */
 /* verilator lint_on WIDTHEXPAND */
