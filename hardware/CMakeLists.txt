@@ -4,7 +4,7 @@ if(NOT verilator_FOUND)
 endif()
 
 set(CORE core/omnibus_rv64_cpu.sv core/omnibus_decoder.sv core/omnibus_alu.sv core/omnibus_muldiv.sv core/omnibus_mmu.sv core/omnibus_fpu.sv
-         core/omnibus_sv39.sv core/omnibus_utlb.sv core/omnibus_pmp.sv core/omnibus_rvc.sv
+         core/omnibus_sv39.sv core/omnibus_utlb.sv core/omnibus_l1.sv core/omnibus_regfile.sv core/omnibus_pmp.sv core/omnibus_rvc.sv
          core/omnibus_vector_unit.sv isa_extensions/omnibus_isa_ext.sv vector_bridge/omnibus_vector_bridge.sv)
 set(BONER boner_cores/boner_core.sv boner_cores/boner_cluster.sv boner_cores/boner_dma_2sat.sv boner_cores/boner_omnibus_mmio.sv)
 set(SOC soc/omnibus_soc.sv soc/omnibus_quad_cluster.sv soc/omnibus_plic.sv soc/omnibus_uart.sv)

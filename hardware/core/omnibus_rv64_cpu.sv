@@ -85,9 +85,11 @@ module omnibus_rv64_cpu #(
 
     // ------------------------------------------------------------------ L1 caches
     // 4 KB each, direct mapped, 32-byte lines, D side write-through without write-allocate.
-    logic [255:0] ic_data [0:127], dc_data [0:127];
-    logic [19:0]  ic_tag  [0:127], dc_tag  [0:127];         // RAM ends at 4 GB
-    logic [127:0] ic_v, dc_v;
+    logic         ic_hit, dc_hit, l1_inval, own_write;
+    logic [255:0] if_line, dc_line;
+    logic [31:5]  l1_maddr;
+    logic [255:0] l1_wdata;
+    logic         ic_fill, dc_fill;
 
     // ------------------------------------------------------------------ pipeline registers
     logic [63:0] pc;
@@ -181,11 +183,9 @@ module omnibus_rv64_cpu #(
     logic         if_hit, if_go, if_fault, if_split, if_c, half_v;
     logic [15:0]  half_lo, if_par;
     logic [31:0]  if_inst, if_raw, if_exp;
-    logic [255:0] if_line;
     logic [63:0]  fpc_next;
-    assign if_line  = ic_data[fpc[11:5]];
     assign fpc_next = fpc + ((half_v || if_c || if_split) ? 64'd2 : 64'd4);
-    assign if_hit   = iu_hit && ic_v[fpc[11:5]] && (ic_tag[fpc[11:5]] == iu_page);
+    assign if_hit   = iu_hit && ic_hit;
     assign if_fault = iu_fault;
     assign if_par   = if_line[{fpc[4:1], 4'd0} +: 16];
     assign if_c     = !half_v && (if_par[1:0] != 2'b11);
@@ -238,11 +238,15 @@ module omnibus_rv64_cpu #(
         .illegal(dec_ill)
     );
 
-    logic [63:0] gpr [0:31];
+    logic [63:0] gpr1, gpr2, gpr3_unused;
+    omnibus_regfile u_gpr (
+        .clk(clk), .rst_n(rst_n), .ra(dec_rs1), .rb(dec_rs2), .rc(5'd0), .qa(gpr1), .qb(gpr2), .qc(gpr3_unused),
+        .we0(1'b0), .wa0(5'd0), .wd0(64'd0), .we1(w_valid && w_wr && w_rd != 5'd0), .wa1(w_rd), .wd1(w_data)
+    );
     logic [63:0] rf1, rf2;
     always_comb begin
-        rf1 = (dec_rs1 == 5'd0) ? 64'd0 : gpr[dec_rs1];
-        rf2 = (dec_rs2 == 5'd0) ? 64'd0 : gpr[dec_rs2];
+        rf1 = (dec_rs1 == 5'd0) ? 64'd0 : gpr1;
+        rf2 = (dec_rs2 == 5'd0) ? 64'd0 : gpr2;
         if (w_valid && w_wr && w_rd != 5'd0 && w_rd == dec_rs1) rf1 = w_data;
         if (w_valid && w_wr && w_rd != 5'd0 && w_rd == dec_rs2) rf2 = w_data;
     end
@@ -359,18 +363,15 @@ module omnibus_rv64_cpu #(
     end
 
     // ------------------------------------------------------------------ FP registers
-    logic [63:0] fpr [0:31];
+    logic [63:0] fpr1, fpr2, fpr3;
     logic        m_wr_op;
     logic        m_fpmem, fpr_we;              // FLW, FLD, FSW, FSD
     logic [63:0] fpr_wdata;
     assign m_fpmem = (m_cls == C_LOAD || m_cls == C_STORE) && (m_inst[2:0] == 3'b111);
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) for (int i = 0; i < 32; i = i + 1) fpr[i] <= 64'd0;
-        else begin
-            if (fpu_fwe) fpr[fpu_tag[4:0]] <= fpu_res;
-            if (fpr_we)  fpr[m_inst[11:7]] <= fpr_wdata;               // the younger write wins
-        end
-    end
+    omnibus_regfile u_fpr (                                            // on a tie the younger write, port 1, wins
+        .clk(clk), .rst_n(rst_n), .ra(m_inst[19:15]), .rb(m_inst[24:20]), .rc(m_inst[31:27]), .qa(fpr1), .qb(fpr2), .qc(fpr3),
+        .we0(fpu_fwe), .wa0(fpu_tag[4:0]), .wd0(fpu_res), .we1(fpr_we), .wa1(m_inst[11:7]), .wd1(fpr_wdata)
+    );
 
     // ------------------------------------------------------------------ MEM: address path
     logic [2:0]  f3;
@@ -464,15 +465,14 @@ module omnibus_rv64_cpu #(
     end
 
     // ------------------------------------------------------------------ MEM: load data
-    logic         dc_hit, ld_part, ld_ok;
+    logic         ld_part, ld_ok;
     logic [63:0]  ld_dword, ld_lo;
     logic [7:0]   ld_need, ld_fwd;
     logic [15:0]  need_wide;
     logic [127:0] ld_pair;
     logic [63:0]  ld_shift, ld_val;
-    assign dc_hit = dc_v[pa_now[11:5]] && (dc_tag[pa_now[11:5]] == pa_now[31:12]);
     always_comb begin
-        ld_dword  = dc_data[pa_now[11:5]][{pa_now[4:3], 6'd0} +: 64];
+        ld_dword  = dc_line[{pa_now[4:3], 6'd0} +: 64];
         ld_fwd    = 8'd0;
         for (int i = 0; i < 4; i = i + 1)
             if (sb_v[i] && sb_addr[i] == pa_now[63:3])
@@ -529,9 +529,9 @@ module omnibus_rv64_cpu #(
     // vfmv.s.f, vfmv.v.f and vfmerge take an FP register; a single that is not NaN-boxed reads as NaN
     logic         is_opfvf;
     logic [63:0]  v_scalar_in, f_rs1, f_rs2, f_rs3;
-    assign f_rs1       = (fpu_fwe && fpu_tag[4:0] == m_inst[19:15]) ? fpu_res : fpr[m_inst[19:15]];
-    assign f_rs2       = (fpu_fwe && fpu_tag[4:0] == m_inst[24:20]) ? fpu_res : fpr[m_inst[24:20]];
-    assign f_rs3       = (fpu_fwe && fpu_tag[4:0] == m_inst[31:27]) ? fpu_res : fpr[m_inst[31:27]];
+    assign f_rs1       = (fpu_fwe && fpu_tag[4:0] == m_inst[19:15]) ? fpu_res : fpr1;
+    assign f_rs2       = (fpu_fwe && fpu_tag[4:0] == m_inst[24:20]) ? fpu_res : fpr2;
+    assign f_rs3       = (fpu_fwe && fpu_tag[4:0] == m_inst[31:27]) ? fpu_res : fpr3;
     assign is_opfvf    = (m_inst[6:0] == 7'b1010111) && (f3 == 3'b101);
     assign v_scalar_in = !is_opfvf ? m_a : (vsew == 2'd2 && f_rs1[63:32] != 32'hFFFF_FFFF) ? 64'h7FC0_0000 : f_rs1;
 
@@ -1088,10 +1088,6 @@ module omnibus_rv64_cpu #(
             w_inst  <= m_inst;
         end
     end
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) for (int i = 0; i < 32; i = i + 1) gpr[i] <= 64'd0;
-        else if (w_valid && w_wr && w_rd != 5'd0) gpr[w_rd] <= w_data;
-    end
     assign commit_valid = w_valid;
     assign commit_pc    = w_pc;
     assign commit_inst  = w_inst;
@@ -1141,32 +1137,19 @@ module omnibus_rv64_cpu #(
         end
     end
 
-    // cache fill, own-store update, invalidation
-    logic own_write;
+    // cache fill, own-store update, invalidation: one bus transaction at a time, whoever's it is
     assign own_write = bus_ack && (bus_kind == K_WRITE || bus_kind == K_AMO || bus_kind == K_SC);
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            ic_v <= 128'd0; dc_v <= 128'd0;
-        end else begin
-            if (bus_ack && owner == O_FETCH) begin
-                ic_v[bus_addr[11:5]] <= 1'b1; ic_tag[bus_addr[11:5]] <= bus_addr[31:12]; ic_data[bus_addr[11:5]] <= bus_rdata;
-            end
-            if (d_ack && bus_kind == K_LINE && m_cls == C_LOAD) begin
-                dc_v[bus_addr[11:5]] <= 1'b1; dc_tag[bus_addr[11:5]] <= bus_addr[31:12]; dc_data[bus_addr[11:5]] <= bus_rdata;
-            end
-            if (own_write) begin
-                if (ic_tag[bus_addr[11:5]] == bus_addr[31:12]) ic_v[bus_addr[11:5]] <= 1'b0;
-                if (dc_tag[bus_addr[11:5]] == bus_addr[31:12]) begin
-                    if (owner == O_STORE) begin
-                        for (int b = 0; b < 32; b = b + 1)
-                            if (bus_wstrb[b]) dc_data[bus_addr[11:5]][b*8 +: 8] <= bus_wdata[b*8 +: 8];
-                    end else dc_v[bus_addr[11:5]] <= 1'b0;
-                end
-            end
-            if (snoop_valid) begin
-                if (ic_tag[snoop_addr[11:5]] == snoop_addr[31:12]) ic_v[snoop_addr[11:5]] <= 1'b0;
-                if (dc_tag[snoop_addr[11:5]] == snoop_addr[31:12]) dc_v[snoop_addr[11:5]] <= 1'b0;
-            end
-        end
-    end
+    assign ic_fill   = bus_ack && (owner == O_FETCH);
+    assign dc_fill   = d_ack && (bus_kind == K_LINE) && (m_cls == C_LOAD);
+    assign l1_inval  = (own_write && owner != O_STORE) || snoop_valid;
+    assign l1_maddr  = snoop_valid ? snoop_addr[31:5] : bus_addr[31:5];
+    assign l1_wdata  = dc_fill ? bus_rdata : bus_wdata;
+    omnibus_l1 u_icache (
+        .clk(clk), .rst_n(rst_n), .raddr({iu_page, fpc[11:5]}), .hit(ic_hit), .line(if_line), .maddr(l1_maddr),
+        .fill(ic_fill), .update(1'b0), .invalidate(own_write || snoop_valid), .wdata(bus_rdata), .wstrb(32'd0)
+    );
+    omnibus_l1 u_dcache (
+        .clk(clk), .rst_n(rst_n), .raddr(pa_now[31:5]), .hit(dc_hit), .line(dc_line), .maddr(l1_maddr),
+        .fill(dc_fill), .update(own_write && owner == O_STORE), .invalidate(l1_inval), .wdata(l1_wdata), .wstrb(bus_wstrb)
+    );
 endmodule
