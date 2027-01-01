@@ -2,7 +2,7 @@
 # Synthesizes one module of the hart, or all of it, to SkyWater 130 nm standard cells.
 #   hardware/synth/synth.sh <module | omnibus_rv64_cpu> <sky130_fd_sc_hd tt liberty file> [work dir]
 # Prints cell area and the longest logic path between registers as ABC sees it (no wires, no clock
-# to output or setup time). hardware/synth/sta.sh gives the full timing. Needs Yosys 0.40 or later.
+# to output or setup time). hardware/synth/sta.tcl gives the full timing. Needs Yosys 0.40 or later.
 set -euo pipefail
 TOP="$1"; LIB="$2"; H="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; W="${3:-$H/../build/synth/$1}"
 Y="${YOSYS:-yosys}"

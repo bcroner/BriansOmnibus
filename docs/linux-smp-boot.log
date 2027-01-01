@@ -110,25 +110,25 @@ Boot HART MEDELEG           : 0x000000000000b109
 [    0.200764] rcu: 	Max phase no-delay instances is 1000.
 [    0.254572] EFI services will not be available.
 [    0.277285] smp: Bringing up secondary CPUs ...
-[    0.511969] smp: Brought up 1 node, 4 CPUs
-[    0.576882] Memory: 57324K/65536K available (1201K kernel code, 554K rwdata, 289K rodata, 2944K init, 233K bss, 6844K reserved, 0K cma-reserved)
-[    0.612599] devtmpfs: initialized
-[    0.809404] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
-[    0.814241] futex hash table entries: 1024 (order: 4, 65536 bytes, linear)
-[    1.115947] clocksource: Switched to clocksource riscv_clocksource
-[    1.319377] workingset: timestamp_bits=62 max_order=14 bucket_order=0
-[    2.871973] riscv-plic: interrupt-controller@c000000: mapped 31 interrupts with 4 handlers for 8 contexts.
-[   10.009045] Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled
-[   10.212690] printk: legacy console [ttyS0] disabled
-[   10.240821] 10000000.serial: ttyS0 at MMIO 0x10000000 (irq = 12, base_baud = 625000) is a 16550A
-[   10.247531] printk: legacy console [ttyS0] enabled
-[   10.247531] printk: legacy console [ttyS0] enabled
-[   10.251863] printk: legacy bootconsole [sbi0] disabled
-[   10.251863] printk: legacy bootconsole [sbi0] disabled
-[   10.960435] clk: Disabling unused clocks
-[   11.240307] Freeing unused kernel image (initmem) memory: 2940K
-[   11.242494] Kernel memory protection not selected by kernel config.
-[   11.245820] Run /init as init process
+[    0.511981] smp: Brought up 1 node, 4 CPUs
+[    0.576910] Memory: 57324K/65536K available (1201K kernel code, 554K rwdata, 289K rodata, 2944K init, 233K bss, 6844K reserved, 0K cma-reserved)
+[    0.612640] devtmpfs: initialized
+[    0.809407] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.814242] futex hash table entries: 1024 (order: 4, 65536 bytes, linear)
+[    1.115182] clocksource: Switched to clocksource riscv_clocksource
+[    1.321424] workingset: timestamp_bits=62 max_order=14 bucket_order=0
+[    2.878356] riscv-plic: interrupt-controller@c000000: mapped 31 interrupts with 4 handlers for 8 contexts.
+[    9.995839] Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled
+[   10.199798] printk: legacy console [ttyS0] disabled
+[   10.228015] 10000000.serial: ttyS0 at MMIO 0x10000000 (irq = 12, base_baud = 625000) is a 16550A
+[   10.233603] printk: legacy console [ttyS0] enabled
+[   10.233603] printk: legacy console [ttyS0] enabled
+[   10.239062] printk: legacy bootconsole [sbi0] disabled
+[   10.239062] printk: legacy bootconsole [sbi0] disabled
+[   10.949613] clk: Disabling unused clocks
+[   11.219935] Freeing unused kernel image (initmem) memory: 2940K
+[   11.222128] Kernel memory protection not selected by kernel config.
+[   11.225503] Run /init as init process
 
 *** BriansOmnibus: BusyBox userspace (glibc, RV64GC) is running ***
 
@@ -136,24 +136,24 @@ Boot HART MEDELEG           : 0x000000000000b109
 Linux 6.12.0-dirty riscv64
 ~ # grep -c ^processor /proc/cpuinfo
 4
-~ # awk 'BEGIN { for (i = 0; i < 2000; i++) s += (i % 2 ? -1 : 1) / (2 * i + 1);
+~ # awk 'BEGIN { for (i = 0; i < 2000; i++) s += (i % 2 ? -1 : 1) / (2 * i + 1);
  print sprintf("%.15f %.15f %.15f", 4 * s, exp(1), sqrt(2)) }'
 3.141092653621041 2.718281828459045 1.414213562373095
 ~ # seq 1 200 | sort -rn | head -3 | tr '\012' ' '; echo
 200 199 198 
 ~ # grep -E 'ttyS|timer' /proc/interrupts
- 10:       1901       1880       1873       1866  RISC-V INTC   5 Edge      riscv-timer
- 12:        764          0          0          0  SiFive PLIC  10 Edge      ttyS0
+ 10:       1907       1886       1879       1872  RISC-V INTC   5 Edge      riscv-timer
+ 12:        752          0          0          0  SiFive PLIC  10 Edge      ttyS0
 ~ # /omnibus/gcd; printf 'gcd %s\012' $?
 gcd 9
-~ # /omnibus/xlate-x86 > /tmp/x86 & /omnibus/xlate-arm > /tmp/arm & /omnibus/xom
+~ # /omnibus/xlate-x86 > /tmp/x86 & /omnibus/xlate-arm > /tmp/arm & /omnibus/xom
 ni 6 4; wait
 [PASS] X-Omnibus state survives preemption, signals, fork and exec (6 workers, 4 rounds)
 [2]+  Done                       /omnibus/xlate-arm 1>/tmp/arm
 [1]+  Done                       /omnibus/xlate-x86 1>/tmp/x86
-~ # for i in x86 arm; do [ $(md5sum < /tmp/$i | cut -d' ' -f1) = $(cat /omnibus/
+~ # for i in x86 arm; do [ $(md5sum < /tmp/$i | cut -d' ' -f1) = $(cat /omnibus/
 xlate-$i.md5) ] && printf '%s %s\012' $i identical; done
 x86 identical
 arm identical
 ~ # poweroff -f
-[   22.406756] reboot: Power down
+[   22.528135] reboot: Power down

@@ -41,10 +41,10 @@ What the hardware buys: cycles spent in translated code on the RTL, 37 integer f
 
 | Guest | X-Omnibus | Portable RV64 | Saved |
 | :--- | ---: | ---: | ---: |
-| x86-64 | 247,120 | 325,197 (334,603 with the fences x86 ordering needs) | 24% (26%) |
-| ARM64 | 316,699 | 417,866 | 24% |
+| x86-64 | 252,408 | 330,435 (339,741 with the fences x86 ordering needs) | 24% (26%) |
+| ARM64 | 322,557 | 423,667 | 24% |
 
-Both columns merge compare-and-branch pairs. Without that (`--no-fuse`) the x86 saving is 41%. Pipelining the FPU made its cycle counts honest: the seven floating-point guest functions take 13% more cycles than when every operation finished in one. These are small functions on a simple core with a 2-cycle memory model; they show the effect of the instructions, not the speed of a product.
+Both columns merge compare-and-branch pairs. Without that (`--no-fuse`) the x86 saving is 40%. Floating-point code is not in the table: a new operation can start every cycle, but one that needs the previous result waits for the nine-stage pipeline. These are small functions on a simple core with a 2-cycle memory model; they show the effect of the instructions, not the speed of a product.
 
 ### What it does not do
 
@@ -69,7 +69,26 @@ ctest --test-dir build --output-on-failure
 
 Tests whose cross tools are missing are reported as skipped. The full set needs `riscv64-unknown-elf-gcc`, `riscv64-linux-gnu-gcc`, `x86_64-w64-mingw32-gcc`, `clang`, `ld64.lld`, `qemu-riscv64`, `qemu-system-riscv64` and `dtc`; `.devcontainer/` has them all. To add the riscv-tests, configure with `-DRISCV_TESTS_DIR=<checkout>`.
 
-SILICON
+## Silicon
+
+The hart has been taken to SkyWater 130 nm standard cells with open tools (Yosys, OpenSTA, OpenROAD). Typical corner (25 °C, 1.8 V), 11 ns clock requested:
+
+| | How far | Clock | Area |
+| :--- | :--- | ---: | ---: |
+| FPU | placed and routed: 0 design-rule and 0 antenna violations in the router | 90.7 MHz | 0.45 mm² |
+| Whole hart | placed, buffered, clock tree built; wire delays **estimated** | 62 MHz | 10.1 mm² of cells |
+
+- Cells alone, without wires, the longest path inside any single block is under 9 ns. What limits the whole hart is signals travelling between blocks: the worst one runs from the memory stage into the page-table walker.
+- **The gates do what the RTL does.** With the hart replaced by its synthesized netlist, the SoC passes all 135 riscv-tests that run in physical memory, and two random vector and two random floating-point programs give QEMU's results exactly. Linux has not been booted on the gates: that would take days to simulate.
+- **What this is not.** There is no whole-hart layout that has passed routing and sign-off, no slow-corner timing, and nothing has been manufactured. The two 4 KB caches are made of flip-flops, not SRAM, and take a third of the area. The four-hart SoC around the hart has not been synthesized.
+
+```bash
+hardware/synth/synth.sh omnibus_rv64_cpu sky130_fd_sc_hd__tt_025C_1v80.lib work      # area and longest paths
+hardware/synth/gatesim.sh work                                                       # a simulator with that netlist as the hart
+```
+
+`.github/workflows/gds_tapeout.yml` does the placement and routing. Routing the whole hart takes hours, so it runs only when started by hand.
+
 ## Use
 
 **Translate a function and run it:**
