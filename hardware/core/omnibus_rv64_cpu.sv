@@ -703,6 +703,7 @@ module omnibus_rv64_cpu #(
 
     // ------------------------------------------------------------------ CSRs
     logic        mie_g, mpie, sie_g, spie, spp, ms_tvm, ms_tw, ms_tsr, ssip, stip, seip;
+    logic        retired;
     logic [63:0] medeleg, mideleg, stvec, sscratch, sepc, scause, stval, mstatus_rd, csr_base;
     logic [31:0] mcounteren, scounteren;
     logic [1:0]  ms_vs, ms_fs;
@@ -950,6 +951,7 @@ module omnibus_rv64_cpu #(
                 C_SYS: begin
                     late_val = csr_rd;
                     if (is_csr && (csr_a == 12'h7C0 || csr_a == 12'h800)) m_done = sb_empty;     // switch ordering on an empty buffer
+                    if (is_csr && (csr_a == 12'hB02 || csr_a == 12'hC02)) m_done = !retired;
                     if (is_sfence || (is_csr && csr_a == 12'h180)) m_done = sb_empty;
                     if (is_csr && (csr_a == 12'h001 || csr_a == 12'h003)) m_done = !fpu_busy;   // flags still to come
                     if (m_inst == 32'h1050_0073) m_done = irq_any;         // wfi
@@ -1002,13 +1004,16 @@ module omnibus_rv64_cpu #(
             sie_g <= 1'b0; spie <= 1'b0; spp <= 1'b0; ssip <= 1'b0; stip <= 1'b0; seip <= 1'b0; satp_on <= 1'b0; satp_ppn <= 44'd0;
             medeleg <= 64'd0; mideleg <= 64'd0; stvec <= 64'd0; sscratch <= 64'd0; sepc <= 64'd0; scause <= 64'd0; stval <= 64'd0;
             mcounteren <= 32'd0; scounteren <= 32'd0; tselect <= 1'b0;
+            retired <= 1'b0;
             tcfg[0] <= 6'd0; tcfg[1] <= 6'd0; tdata2[0] <= 64'd0; tdata2[1] <= 64'd0;
             mie_g <= 1'b0; mpie <= 1'b0; ms_vs <= 2'b00; ms_fs <= 2'b00; frm <= 3'd0; fflags <= 5'd0; mie <= 64'd0; mtvec <= 64'd0; mscratch <= 64'd0;
             mepc <= 64'd0; mcause <= 64'd0; mtval <= 64'd0; mcycle <= 64'd0; minstret <= 64'd0;
             vl <= 7'd0; vsew <= 2'd0; vill <= 1'b1; vta <= 1'b0; vma <= 1'b0;
         end else begin
             mcycle <= mcycle + 64'd1;
-            if (m_valid && m_done && !trap) minstret <= minstret + 64'd1;
+            // counted one cycle late; a CSR access to minstret waits for the count to settle
+            retired <= m_valid && m_done && !trap && !(csr_we && csr_a == 12'hB02);
+            if (retired) minstret <= minstret + 64'd1;
             if (trap && to_s) begin
                 sepc <= m_pc; scause <= trap_cause; stval <= trap_tval; spie <= sie_g; sie_g <= 1'b0; spp <= priv[0]; priv <= PRV_S;
             end else if (trap) begin
