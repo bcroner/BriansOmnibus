@@ -6,7 +6,8 @@
 set -euo pipefail
 TOP="$1"; LIB="$2"; H="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; W="${3:-$H/../build/synth/$1}"
 Y="${YOSYS:-yosys}"
-FLAT=-flatten; if [ "${KEEP_HIERARCHY:-0}" = 1 ]; then FLAT=; fi      # block by block: quicker, sizes less well across blocks
+# Block by block by default: mapped as one flat netlist, ABC turns prefix trees back into long chains
+FLAT=; if [ "${FLATTEN:-0}" = 1 ]; then FLAT=-flatten; fi
 mkdir -p "$W"; cp "$LIB" "$W/cells.lib"; cd "$W"
 # the wasm build of Yosys sees only this directory
 rm -rf rtl; mkdir rtl; cp "$H"/core/*.sv "$H"/isa_extensions/omnibus_isa_ext.sv "$H"/vector_bridge/omnibus_vector_bridge.sv rtl/
