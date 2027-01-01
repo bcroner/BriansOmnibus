@@ -1,5 +1,5 @@
 name: BriansOmnibus silicon check
-# Whole hart: synthesis to SkyWater 130 nm cells and static timing. FPU: placed and routed as well.
+# SkyWater 130 nm: the FPU, and the whole hart, synthesized, placed and routed with OpenROAD.
 on:
   workflow_dispatch:
     inputs:
@@ -57,28 +57,55 @@ jobs:
         with:
           name: pnr-${{ inputs.pnr_design || 'omnibus_fpu' }}
           path: out
-  whole-hart-synthesis:
+  whole-hart:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 355
     container:
       image: openroad/orfs:latest
       options: --user root
+    env:
+      DESIGN_NAME: omnibus_rv64_cpu
+      CLOCK_PS: ${{ inputs.clock_ps || '11000' }}
+      CORE_UTILIZATION: 50
     steps:
       - uses: actions/checkout@v5
-      - name: Synthesize and time the whole hart
+      - name: Synthesize
         shell: bash
         run: |
           source /OpenROAD-flow-scripts/env.sh
-          export LEFS="$(ls /OpenROAD-flow-scripts/flow/platforms/sky130hd/lef/sky130_fd_sc_hd.tlef) /OpenROAD-flow-scripts/flow/platforms/sky130hd/lef/sky130_fd_sc_hd_merged.lef"
-          STA=$(command -v openroad || find /OpenROAD-flow-scripts/tools -name openroad -type f -perm -u+x | head -1); echo "timing with $STA"
-          LIB=/OpenROAD-flow-scripts/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
-          hardware/synth/synth.sh omnibus_rv64_cpu $LIB $PWD/work
-          TOP=omnibus_rv64_cpu PS=11000 DIR=$PWD/work "$STA" -exit hardware/synth/sta.tcl | tee timing.txt | tail -60
+          P=/OpenROAD-flow-scripts/flow/platforms/sky130hd
+          SHOW=30 hardware/synth/synth.sh $DESIGN_NAME $P/lib/sky130_fd_sc_hd__tt_025C_1v80.lib $PWD/work
+      - name: Floorplan, place, buffer and build the clock tree
+        shell: bash
+        run: |
+          source /OpenROAD-flow-scripts/env.sh
+          export NETLIST=$PWD/work/netlist.v
+          free -g; nproc
+          make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=$PWD/hardware/synth/pnr/config.mk NUM_CORES=$(nproc) cts
+      - name: Timing with estimated wires
+        if: always()
+        shell: bash
+        run: |
+          cd /OpenROAD-flow-scripts/flow; grep -rhA4 "report_worst_slack$\|report_clock_min_period\|report_design_area" logs reports | tail -60 || true
+          grep -rh -A75 "report_checks -path_delay max$" reports logs | tail -90 || true
+      - name: Route
+        continue-on-error: true
+        timeout-minutes: 210
+        shell: bash
+        run: |
+          source /OpenROAD-flow-scripts/env.sh
+          export NETLIST=$PWD/work/netlist.v
+          make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=$PWD/hardware/synth/pnr/config.mk NUM_CORES=$(nproc)
+          grep -hA3 "report_worst_slack\|report_clock_min_period\|report_design_area" /OpenROAD-flow-scripts/flow/reports/sky130hd/$DESIGN_NAME/base/6_finish.rpt
+      - name: Collect reports
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out; cp work/stat.txt work/abc.log out/ || true
+          cp -r /OpenROAD-flow-scripts/flow/reports /OpenROAD-flow-scripts/flow/logs out/ || true
+          cp /OpenROAD-flow-scripts/flow/results/sky130hd/$DESIGN_NAME/base/6_final.{gds,def} out/ || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: whole-hart
-          path: |
-            timing.txt
-            work/stat.txt
-            work/netlist.v
+          path: out

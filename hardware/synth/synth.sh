@@ -49,5 +49,6 @@ YS
 "$Y" -q -w 'Replacing memory' -l yosys.log run.ys > /dev/null
 echo "$TOP: $(grep 'Chip area' stat.txt | tail -1 | sed 's/.*: *//') um2"
 # longest logic path inside each module, slowest first
-awk '/Extracting gate netlist of module/ { m = $0; sub(/.*module ./, "", m); sub(/. to .*/, "", m) } /WireLoad = "none".*Delay/ { d = $0; sub(/.*Delay = */, "", d); sub(/ ps.*/, "", d); print d, m }' abc.log \
+awk '/Extracting gate netlist of module/ { m = $0; sub(/.*module ./, "", m); sub(/. to .*/, "", m); name[n++] = m }
+     /WireLoad = "none".*Delay/ { d = $0; sub(/.*Delay = */, "", d); sub(/ ps.*/, "", d); print d, name[k++] }' abc.log \
     | sort -rn | awk '{ printf "  %8.0f ps  %s\n", $1, $2 }' | head -"${SHOW:-8}"

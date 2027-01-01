@@ -52,16 +52,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ verilator device-tree-compiler flex bison bc \
-            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-system-misc
-      - name: Build OpenSBI, Linux and BusyBox
-        run: software/linux/build.sh build/linux && HARTS=4 software/linux/build.sh build/linux
-      - name: Boot on QEMU
-        run: tools/boot_linux.sh qemu build/linux/linux4.bin 4 qemu-boot.log
-      - name: Boot on the RTL, one hart
+            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-system-misc clang lld gcc-mingw-w64-x86-64
+      - name: Build OpenSBI, Linux and BusyBox, with translated programs and X-Omnibus tests
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target omnibus_lift
+          export LIFT=build/compiler/omnibus_lift
+          software/linux/build.sh build/linux && HARTS=4 software/linux/build.sh build/linux
+      - name: Boot on QEMU
+        run: XOMNIBUS=1 tools/boot_linux.sh qemu build/linux/linux4.bin 4 qemu-boot.log
+      - name: Boot on the RTL, one hart
+        run: |
           cmake --build build --target omnibus_sim1
-          tools/boot_linux.sh build/hardware/omnibus_sim1 build/linux/linux1.bin 1 rtl-boot.log
+          XOMNIBUS=1 WORKERS=3 ROUNDS=3 tools/boot_linux.sh build/hardware/omnibus_sim1 build/linux/linux1.bin 1 rtl-boot.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

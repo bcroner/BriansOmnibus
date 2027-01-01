@@ -26,11 +26,11 @@ Firmware Size               : 361 KB
 Firmware RW Offset          : 0x40000
 Firmware RW Size            : 105 KB
 Firmware Heap Offset        : 0x4e000
-Firmware Heap Size          : 49 KB (total), 3 KB (reserved), 11 KB (used), 34 KB (free)
-Firmware Scratch Size       : 4096 B (total), 432 B (used), 3664 B (free)
+Firmware Heap Size          : 49 KB (total), 3 KB (reserved), 13 KB (used), 32 KB (free)
+Firmware Scratch Size       : 4096 B (total), 440 B (used), 3656 B (free)
 Runtime SBI Version         : 2.0
 Standard SBI Extensions     : ipi,pmu,srst,hsm,rfnc,time,base,legacy,dbcn
-Experimental SBI Extensions : sse,fwft
+Experimental SBI Extensions : sse,fwft,dbtr
 
 Domain0 Name                : root
 Domain0 Boot HART           : 0
@@ -52,15 +52,15 @@ Boot HART ID                : 0
 Boot HART Domain            : root
 Boot HART Priv Version      : v1.11
 Boot HART Base ISA          : rv64imafdcx
-Boot HART ISA Extensions    : zicntr
-Boot HART PMP Count         : 0
-Boot HART PMP Granularity   : 0 bits
-Boot HART PMP Address Bits  : 0
+Boot HART ISA Extensions    : zicntr,sdtrig
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 12 bits
+Boot HART PMP Address Bits  : 54
 Boot HART MHPM Info         : 0 (0x00000000)
-Boot HART Debug Triggers    : 0 triggers
+Boot HART Debug Triggers    : 2 triggers
 Boot HART MIDELEG           : 0x0000000000000222
 Boot HART MEDELEG           : 0x000000000000b109
-[    0.000000] Linux version 6.12.0 (root@vm) (riscv64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #5 SMP Thu Dec 31 10:28:49 PST 2026
+[    0.000000] Linux version 6.12.0-dirty (root@vm) (riscv64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #10 SMP Thu Dec 31 16:07:39 PST 2026
 [    0.000000] Machine model: BriansOmnibus, 4 hart(s)
 [    0.000000] SBI specification v2.0 detected
 [    0.000000] SBI implementation ID=0x1 Version=0x10006
@@ -85,7 +85,7 @@ Boot HART MEDELEG           : 0x000000000000b109
 [    0.000000] SBI HSM extension detected
 [    0.000000] riscv: base ISA extensions acdfim
 [    0.000000] riscv: ELF capabilities acdfim
-[    0.000000] percpu: Embedded 12 pages/cpu s19360 r0 d29792 u49152
+[    0.000000] percpu: Embedded 12 pages/cpu s18848 r0 d30304 u49152
 [    0.000000] Kernel command line: console=ttyS0 earlycon=sbi
 [    0.000000] Dentry cache hash table entries: 8192 (order: 4, 65536 bytes, linear)
 [    0.000000] Inode-cache hash table entries: 4096 (order: 3, 32768 bytes, linear)
@@ -93,46 +93,47 @@ Boot HART MEDELEG           : 0x000000000000b109
 [    0.000000] mem auto-init: stack:all(zero), heap alloc:off, heap free:off
 [    0.000000] SLUB: HWalign=64, Order=0-1, MinObjects=0, CPUs=4, Nodes=1
 [    0.000000] rcu: Hierarchical RCU implementation.
-[    0.000000] rcu: RCU calculated value of scheduler-enlistment delay is 25 jiffies.
+[    0.000000] rcu: RCU calculated value of scheduler-enlistment delay is 10 jiffies.
 [    0.000000] NR_IRQS: 64, nr_irqs: 64, preallocated irqs: 0
 [    0.000000] riscv-intc: 64 local interrupts mapped
 [    0.000000] riscv: providing IPIs using SBI IPI extension
 [    0.000000] rcu: srcu_init: Setting srcu_struct sizes based on contention.
 [    0.000000] clocksource: riscv_clocksource: mask: 0xffffffffffffffff max_cycles: 0x24e6a1710, max_idle_ns: 440795202120 ns
-[    0.000087] sched_clock: 64 bits at 10MHz, resolution 100ns, wraps every 4398046511100ns
-[    0.008626] Calibrating delay loop (skipped), value calculated using timer frequency.. 20.00 BogoMIPS (lpj=40000)
-[    0.013170] pid_max: default: 32768 minimum: 301
-[    0.020294] Mount-cache hash table entries: 512 (order: 0, 4096 bytes, linear)
-[    0.024259] Mountpoint-cache hash table entries: 512 (order: 0, 4096 bytes, linear)
-[    0.169739] ASID allocator disabled (0 bits)
-[    0.187629] rcu: Hierarchical SRCU implementation.
-[    0.189552] rcu: 	Max phase no-delay instances is 1000.
-[    0.230172] EFI services will not be available.
-[    0.252821] smp: Bringing up secondary CPUs ...
-[    0.448168] smp: Brought up 1 node, 4 CPUs
-[    0.506027] Memory: 58140K/65536K available (1203K kernel code, 553K rwdata, 289K rodata, 2127K init, 233K bss, 6028K reserved, 0K cma-reserved)
-[    0.539499] devtmpfs: initialized
-[    0.726152] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns
-[    0.730523] futex hash table entries: 1024 (order: 4, 65536 bytes, linear)
-[    1.015394] clocksource: Switched to clocksource riscv_clocksource
-[    1.231902] workingset: timestamp_bits=62 max_order=14 bucket_order=0
-[    2.989363] riscv-plic: interrupt-controller@c000000: mapped 31 interrupts with 4 handlers for 8 contexts.
-[   10.509320] Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled
-[   10.716382] printk: legacy console [ttyS0] disabled
-[   10.744707] 10000000.serial: ttyS0 at MMIO 0x10000000 (irq = 12, base_baud = 625000) is a 16550A
-[   10.751721] printk: legacy console [ttyS0] enabled
-[   10.751721] printk: legacy console [ttyS0] enabled
-[   10.756632] printk: legacy bootconsole [sbi0] disabled
-[   10.756632] printk: legacy bootconsole [sbi0] disabled
-[   11.508041] clk: Disabling unused clocks
-[   11.719808] Freeing unused kernel image (initmem) memory: 2124K
-[   11.722645] Kernel memory protection not selected by kernel config.
-[   11.724696] Run /init as init process
+[    0.000100] sched_clock: 64 bits at 10MHz, resolution 100ns, wraps every 4398046511100ns
+[    0.008734] Calibrating delay loop (skipped), value calculated using timer frequency.. 20.00 BogoMIPS (lpj=100000)
+[    0.012846] pid_max: default: 32768 minimum: 301
+[    0.020767] Mount-cache hash table entries: 512 (order: 0, 4096 bytes, linear)
+[    0.024186] Mountpoint-cache hash table entries: 512 (order: 0, 4096 bytes, linear)
+[    0.178887] riscv: X-Omnibus: user programs may use hardware x86/ARM flags, total store order and 512-bit vectors
+[    0.183167] ASID allocator disabled (0 bits)
+[    0.198661] rcu: Hierarchical SRCU implementation.
+[    0.200764] rcu: 	Max phase no-delay instances is 1000.
+[    0.254572] EFI services will not be available.
+[    0.277285] smp: Bringing up secondary CPUs ...
+[    0.511969] smp: Brought up 1 node, 4 CPUs
+[    0.576882] Memory: 57324K/65536K available (1201K kernel code, 554K rwdata, 289K rodata, 2944K init, 233K bss, 6844K reserved, 0K cma-reserved)
+[    0.612599] devtmpfs: initialized
+[    0.809404] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.814241] futex hash table entries: 1024 (order: 4, 65536 bytes, linear)
+[    1.115947] clocksource: Switched to clocksource riscv_clocksource
+[    1.319377] workingset: timestamp_bits=62 max_order=14 bucket_order=0
+[    2.871973] riscv-plic: interrupt-controller@c000000: mapped 31 interrupts with 4 handlers for 8 contexts.
+[   10.009045] Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled
+[   10.212690] printk: legacy console [ttyS0] disabled
+[   10.240821] 10000000.serial: ttyS0 at MMIO 0x10000000 (irq = 12, base_baud = 625000) is a 16550A
+[   10.247531] printk: legacy console [ttyS0] enabled
+[   10.247531] printk: legacy console [ttyS0] enabled
+[   10.251863] printk: legacy bootconsole [sbi0] disabled
+[   10.251863] printk: legacy bootconsole [sbi0] disabled
+[   10.960435] clk: Disabling unused clocks
+[   11.240307] Freeing unused kernel image (initmem) memory: 2940K
+[   11.242494] Kernel memory protection not selected by kernel config.
+[   11.245820] Run /init as init process
 
 *** BriansOmnibus: BusyBox userspace (glibc, RV64GC) is running ***
 
 ~ # uname -srm
-Linux 6.12.0 riscv64
+Linux 6.12.0-dirty riscv64
 ~ # grep -c ^processor /proc/cpuinfo
 4
 ~ # awk 'BEGIN { for (i = 0; i < 2000; i++) s += (i % 2 ? -1 : 1) / (2 * i + 1);
@@ -141,7 +142,18 @@ Linux 6.12.0 riscv64
 ~ # seq 1 200 | sort -rn | head -3 | tr '\012' ' '; echo
 200 199 198 
 ~ # grep -E 'ttyS|timer' /proc/interrupts
- 10:       4891       4831       4822       4808  RISC-V INTC   5 Edge      riscv-timer
- 12:        477          0          0          0  SiFive PLIC  10 Edge      ttyS0
+ 10:       1901       1880       1873       1866  RISC-V INTC   5 Edge      riscv-timer
+ 12:        764          0          0          0  SiFive PLIC  10 Edge      ttyS0
+~ # /omnibus/gcd; printf 'gcd %s\012' $?
+gcd 9
+~ # /omnibus/xlate-x86 > /tmp/x86 & /omnibus/xlate-arm > /tmp/arm & /omnibus/xom
+ni 6 4; wait
+[PASS] X-Omnibus state survives preemption, signals, fork and exec (6 workers, 4 rounds)
+[2]+  Done                       /omnibus/xlate-arm 1>/tmp/arm
+[1]+  Done                       /omnibus/xlate-x86 1>/tmp/x86
+~ # for i in x86 arm; do [ $(md5sum < /tmp/$i | cut -d' ' -f1) = $(cat /omnibus/
+xlate-$i.md5) ] && printf '%s %s\012' $i identical; done
+x86 identical
+arm identical
 ~ # poweroff -f
-[   20.119673] reboot: Power down
+[   22.406756] reboot: Power down

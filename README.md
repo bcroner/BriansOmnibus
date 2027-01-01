@@ -28,9 +28,10 @@ What works, checked by CI on every push:
 
 - **Real programs, end to end.** 50 C functions are compiled into a Windows x86-64 DLL (MinGW GCC) and a macOS ARM64 dylib (Clang), translated, and run. Every result and every byte of memory matches the same source compiled natively. This is repeated at `-O0` to `-O3` and `-Os`, and for x86 with SSE4.1 and AVX2.
 - **On the processor itself.** All 50 also run on the SoC RTL in simulation, with the same results.
-- **It boots Linux.** OpenSBI 1.6, Linux 6.12 and a BusyBox shell built against glibc run on the SoC RTL, answer typed commands and power off cleanly. Floating point done by `awk` prints the same digits as on an x86 PC. This works with one hart ([boot log](docs/linux-boot.log)) and with all four ([boot log](docs/linux-smp-boot.log)); CI boots one.
-- **The core** is RV64GC with machine, supervisor and user modes and Sv39 virtual memory. It passes 244 official riscv-tests, with fixed and random memory delays; that includes the user-level suites under virtual memory with demand paging.
-- **The FPU is pipelined**: seven stages, one operation per cycle, with dependencies tracked per register. Vector elements stream through the same unit.
+- **Translated Windows and Mac code runs as Linux programs on the core, using the flag and ordering hardware.** On four harts, the x86-64 and ARM64 versions of all 50 functions ran at the same time as six stress programs, with results identical to native ([boot log](docs/linux-smp-boot.log)). A kernel patch (`software/linux/patches/`) gives every program its own flags, memory ordering and vector registers, and keeps them across preemption, signals, `fork` and `exec`.
+- **It boots Linux.** OpenSBI 1.6, Linux 6.12 and a BusyBox shell built against glibc run on the SoC RTL, answer typed commands and power off cleanly. Floating point done by `awk` prints the same digits as on an x86 PC. This works with one hart ([boot log](docs/linux-boot.log)) and with all four; CI boots one.
+- **The core** is RV64GC with machine, supervisor and user modes, Sv39 virtual memory, physical memory protection (16 regions of 4 KB or more) and two debug triggers. It passes all 246 official riscv-tests for those features, with fixed and random memory delays; that includes the user-level suites under virtual memory with demand paging.
+- **The FPU is pipelined**: nine stages, one operation per cycle, with dependencies tracked per register. Vector elements stream through the same unit.
 - **Floating point is IEEE 754**, single and double, scalar and vector, with all rounding modes, subnormals and exception flags. Random programs, covering every operation and long chains of dependent ones, give the same results and flags on the RTL and on QEMU, as do random integer vector programs.
 - **Total store order is real.** In a two-hart litmus test, stores are seen out of order with `CSR 0x7C0 = 0` and never with `CSR 0x7C0 = 1`.
 - **Self-modifying code** traps before the store happens, so a translation can be dropped in time.
@@ -48,13 +49,12 @@ Both columns merge compare-and-branch pairs. Without that (`--no-fuse`) the x86 
 ### What it does not do
 
 - **It does not run Windows or macOS on the RISC-V core.** `omnibus_lift` translates user-level code from one image. Imported functions, system calls, exceptions and threads are not provided. An operating system needs a complete emulated PC, which `omnibusd` starts with QEMU.
-- Linux and the x86/ARM features do not meet yet. Linux runs ordinary RISC-V programs; it does not know about the flags register or the ordering switch, so it does not save them when it switches programs. Translated code that uses X-Omnibus runs bare-metal only.
-- No physical memory protection (PMP): a kernel can overwrite the firmware. Also missing: the hypervisor extension, Sv48, address-space IDs and debug triggers.
+- Translated programs on Linux are still only translated *functions*: see the first point. A debugger cannot see the X-Omnibus registers, and core dumps leave them out.
+- Missing from the core: the hypervisor extension, Sv48 and address-space IDs.
 - The translator covers the instructions compilers commonly emit, not all of x86 or ARM. Anything else is reported by address and stops the build (see below). Jump tables are not followed: the translator points out such jumps, and one that leaves the translated code stops at `EBREAK`. Compile with `-fno-jump-tables` to avoid them.
 - x86's AF flag, x87, MMX, AVX-512, segment registers and 8/16-bit locked operations are not supported; on ARM, V12-V15 are not. Floating-point NaN sign bits can differ from real hardware.
 - Vector support is the subset the translator emits (LMUL = 1, no masked operations, no half precision, no widening floating point), not the whole V extension. Linux is therefore not told about it.
-- The FPU's stages were divided by hand, not by timing analysis. No clock speed has been measured for any part of the design.
-- Nothing has been taped out. CI runs Yosys on four blocks only; the whole core has not been through synthesis or place and route.
+- Nothing has been taped out. See [Silicon](#silicon) for what has been measured and what has not.
 - No DRM/KMS display output: the surface switcher keeps track of which guest is in front and hands the buffer to a sink you attach.
 
 ## Build
@@ -69,6 +69,7 @@ ctest --test-dir build --output-on-failure
 
 Tests whose cross tools are missing are reported as skipped. The full set needs `riscv64-unknown-elf-gcc`, `riscv64-linux-gnu-gcc`, `x86_64-w64-mingw32-gcc`, `clang`, `ld64.lld`, `qemu-riscv64`, `qemu-system-riscv64` and `dtc`; `.devcontainer/` has them all. To add the riscv-tests, configure with `-DRISCV_TESTS_DIR=<checkout>`.
 
+SILICON
 ## Use
 
 **Translate a function and run it:**
@@ -98,11 +99,11 @@ build/hardware/omnibus_sim program.elf --stats          # --trace prints every r
 **Boot Linux on the RTL:**
 
 ```bash
-software/linux/build.sh                                 # fetches and builds OpenSBI, Linux and BusyBox
-tools/boot_linux.sh build/hardware/omnibus_sim1 build/linux/linux1.bin
+LIFT=build/compiler/omnibus_lift software/linux/build.sh   # fetches and builds OpenSBI, Linux and BusyBox
+XOMNIBUS=1 tools/boot_linux.sh build/hardware/omnibus_sim1 build/linux/linux1.bin
 ```
 
-This needs `flex`, `bison`, `bc`, `dtc` and `riscv64-linux-gnu-gcc` with its static glibc. `omnibus_sim1` is the SoC with one hart, which simulates faster. The boot, the test commands and the shutdown take 219 million cycles, half an hour or more of simulation. For four harts, build with `HARTS=4` and pass `omnibus_sim`, `linux4.bin` and `4`. With `qemu` in place of the simulator, the same image runs on QEMU.
+This needs `flex`, `bison`, `bc`, `dtc` and `riscv64-linux-gnu-gcc` with its static glibc. Leave out `LIFT` and `XOMNIBUS` to skip the translated programs, which also need the MinGW and Clang cross compilers. `omnibus_sim1` is the SoC with one hart, which simulates faster. The boot, the test commands and the shutdown take 219 million cycles, half an hour or more of simulation. For four harts, build with `HARTS=4` and pass `omnibus_sim`, `linux4.bin` and `4`. With `qemu` in place of the simulator, the same image runs on QEMU.
 
 **The daemon:**
 
@@ -133,8 +134,9 @@ Custom-0 (`0x0B`), R-type. Results are zero-extended from the operand size.
 
 | CSR | Meaning |
 | :--- | :--- |
-| `0x7C0` | bit 0: 0 = RVWMO, 1 = total store order |
-| `0x7C1` | flags: `[0]` SF/N, `[1]` ZF/Z, `[2]` CF/C, `[3]` OF/V, `[4]` PF |
+| `0x800` (`0x7C0` in machine mode) | bit 0: 0 = RVWMO, 1 = total store order |
+| `0x801` (`0x7C1` in machine mode) | flags: `[0]` SF/N, `[1]` ZF/Z, `[2]` CF/C, `[3]` OF/V, `[4]` PF |
+| `0x5C0` (supervisor) | bit 0: user mode may use X-Omnibus; bit 1: it has changed the two above since this bit was cleared |
 
 A store to a watched page traps with `mcause` 24 and the guest address in `mtval`.
 
