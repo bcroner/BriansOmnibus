@@ -27,13 +27,13 @@ struct GuestContext {
 static_assert(sizeof(GuestContext) == 256 + 1024);
 
 enum class MemoryModel : uint8_t {
-    HardwareTso,               // x86 only: set CSR 0x7C0 on entry, clear it on exit
+    HardwareTso,               // x86 only: set CSR 0x800 on entry, clear it on exit
     Fences,                    // x86 only: order loads and stores with FENCE on a weakly ordered machine
     Relaxed                    // no ordering added (single-threaded x86 guests; always right for ARM)
 };
 
 struct LiftOptions {
-    bool        hardware_flags = true;    // use custom-0 and CSR 0x7C1
+    bool        hardware_flags = true;    // use custom-0 and CSR 0x801
     MemoryModel memory = MemoryModel::HardwareTso;
     bool        fuse_branches = true;     // compare + conditional branch -> one RISC-V branch
     uint64_t    code_address = 0;         // where translated code will run
@@ -163,11 +163,11 @@ protected:
     void jump_dispatch() { dispatch_used_ = true; ensure_dispatch(); a_.j(dispatch_); }
 
     // ---- flags
-    void write_flags(int reg) { if (opt_.hardware_flags) a_.csrw(0x7C1, reg); else a_.mv(FLAGS, reg); }
+    void write_flags(int reg) { if (opt_.hardware_flags) a_.csrw(0x801, reg); else a_.mv(FLAGS, reg); }
     // -> register holding the packed flags
     int read_flags(int scratch) {
         if (!opt_.hardware_flags) return FLAGS;
-        a_.csrr(scratch, 0x7C1);
+        a_.csrr(scratch, 0x801);
         return scratch;
     }
     // d = d | (bit << n), bit already 0/1 in t
@@ -374,11 +374,11 @@ private:
         a_.mv(GP, 10);
         a_.mv(T0, 11);
         if (!opt_.hardware_flags) a_.mv(FLAGS, X0);
-        if (opt_.memory == MemoryModel::HardwareTso) a_.csrwi(0x7C0, tso_guest() ? 1 : 0);
+        if (opt_.memory == MemoryModel::HardwareTso) a_.csrwi(0x800, tso_guest() ? 1 : 0);
         load_guest_state();
         a_.jalr(RA, T0);
         save_guest_state();
-        if (opt_.memory == MemoryModel::HardwareTso && tso_guest()) a_.csrwi(0x7C0, 0);
+        if (opt_.memory == MemoryModel::HardwareTso && tso_guest()) a_.csrwi(0x800, 0);
         for (int k = 0; k < 14; ++k) a_.ld(saved[k], SP, 8 * k);
         a_.addi(SP, SP, 112);
         a_.jalr(X0, RA);

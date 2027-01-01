@@ -5,6 +5,7 @@
 #define csr_read(c)     ({ uint64_t v_; __asm__ volatile("csrr %0, " #c : "=r"(v_)); v_; })
 #define csr_write(c, v) __asm__ volatile("csrw " #c ", %0" :: "r"((uint64_t)(v)) : "memory")
 #define csr_set(c, v)   __asm__ volatile("csrs " #c ", %0" :: "r"((uint64_t)(v)) : "memory")
+#define csr_clear(r, v) __asm__ volatile("csrc " #r ", %0" :: "r"((uint64_t)(v)))
 #define REG64(a) (*(volatile uint64_t *)(uintptr_t)(a))
 #define REG32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define SMC_STATUS   REG64(0x20000000)

@@ -12,7 +12,7 @@ int main() {
     auto hw = MultiISALifter{}.lift(SourceISA::X86_64, 0x1000, x86);
     CHECK(hw.problems.empty());
     CHECK(has(hw, 0x00B5050B));                                                          // add.f x10, x10, x11 (custom-0)
-    CHECK(has(hw, 0x7C00D073) && has(hw, 0x7C005073));                                   // csrwi 0x7c0, 1 ... csrwi 0x7c0, 0
+    CHECK(has(hw, 0x8000D073) && has(hw, 0x80005073));                                   // csrwi 0x800, 1 ... csrwi 0x800, 0
     auto sw = MultiISALifter{LiftOptions::portable()}.lift(SourceISA::X86_64, 0x1000, x86);
     CHECK(sw.problems.empty() && sw.rv64_code.size() > hw.rv64_code.size());
     for (uint32_t w : sw.rv64_code) CHECK((w & 0x7F) != 0x0B && (w & 0x707F) != 0x5073);  // nothing custom in portable code
