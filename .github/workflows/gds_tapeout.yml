@@ -88,24 +88,58 @@ jobs:
         run: |
           cd /OpenROAD-flow-scripts/flow; grep -rhA4 "report_worst_slack$\|report_clock_min_period\|report_design_area" logs reports | tail -60 || true
           grep -rh -A75 "report_checks -path_delay max$" reports logs | tail -90 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: whole-hart-reports
+          path: |
+            work/stat.txt
+            work/abc.log
+      - name: Pack the placed design for routing
+        shell: bash
+        run: tar -C /OpenROAD-flow-scripts/flow -czf placed.tgz logs objects reports results -C $PWD work
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whole-hart-placed
+          path: placed.tgz
+          retention-days: 3
+
+  whole-hart-route:
+    needs: whole-hart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    container:
+      image: openroad/orfs:latest
+      options: --user root
+    env:
+      DESIGN_NAME: omnibus_rv64_cpu
+      CLOCK_PS: ${{ inputs.clock_ps || '11000' }}
+      CORE_UTILIZATION: 50
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: whole-hart-placed
       - name: Route
-        continue-on-error: true
-        timeout-minutes: 210
+        timeout-minutes: 330
         shell: bash
         run: |
           source /OpenROAD-flow-scripts/env.sh
+          F=/OpenROAD-flow-scripts/flow; tar -xzf placed.tgz work; tar -C $F -xzf placed.tgz logs objects reports results
           export NETLIST=$PWD/work/netlist.v
-          make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=$PWD/hardware/synth/pnr/config.mk NUM_CORES=$(nproc)
-          grep -hA3 "report_worst_slack\|report_clock_min_period\|report_design_area" /OpenROAD-flow-scripts/flow/reports/sky130hd/$DESIGN_NAME/base/6_finish.rpt
-      - name: Collect reports
+          find $PWD work -type f -exec touch -d '2 days ago' {} +        # the checkout is newer than the placed design
+          make -C $F DESIGN_CONFIG=$PWD/hardware/synth/pnr/config.mk NUM_CORES=$(nproc)
+      - name: Timing with real wires
         if: always()
         shell: bash
         run: |
-          mkdir -p out; cp work/stat.txt work/abc.log out/ || true
-          cp -r /OpenROAD-flow-scripts/flow/reports /OpenROAD-flow-scripts/flow/logs out/ || true
-          cp /OpenROAD-flow-scripts/flow/results/sky130hd/$DESIGN_NAME/base/6_final.{gds,def} out/ || true
+          cd /OpenROAD-flow-scripts/flow; grep -hA3 "report_worst_slack\|report_clock_min_period\|report_design_area" reports/sky130hd/$DESIGN_NAME/base/6_finish.rpt || true
+          grep -rh "Number of violations\|antenna violations" logs | tail -3 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: whole-hart
-          path: out
+          path: |
+            /OpenROAD-flow-scripts/flow/reports
+            /OpenROAD-flow-scripts/flow/logs
+            /OpenROAD-flow-scripts/flow/results/sky130hd/omnibus_rv64_cpu/base/6_final.gds
