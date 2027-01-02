@@ -10,6 +10,7 @@ static void writer(int tso, int n) {
     csr_write(0x7C0, tso);
     for (int i = 1; i <= n; ++i) {
         uint64_t a = 2 * (uint64_t)i;
+        for (volatile int k = i % 7; k > 0; --k) ;        // slide against the reader: the two loops can lock in step
         __asm__ volatile("sd %0, 0(%3)\n sd %1, 0(%4)\n sd %1, 0(%5)\n sd %2, 0(%4)\n"
             :: "r"(a), "r"(a), "r"(a + 1), "r"(&fill[i & 15].v), "r"(&x), "r"(&y) : "memory");
         __asm__ volatile("fence rw, rw");

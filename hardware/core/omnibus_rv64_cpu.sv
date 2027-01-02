@@ -84,8 +84,10 @@ module omnibus_rv64_cpu #(
     endfunction
 
     // ------------------------------------------------------------------ L1 caches
-    // 4 KB each, direct mapped, 32-byte lines, D side write-through without write-allocate.
-    logic         ic_hit, dc_hit, l1_inval, own_write;
+    // 8 KB each, two ways, 32-byte lines, D side write-through without write-allocate. The memories
+    // are read a cycle ahead: *_nset is the set the next cycle will want, *_ok says the line came.
+    logic         ic_hit, dc_hit, ic_ok, dc_ok, l1_inval, own_write;
+    logic [11:5]  ic_nset, dc_nset;
     logic [255:0] if_line, dc_line;
     logic [31:5]  l1_maddr;
     logic [255:0] l1_wdata;
@@ -185,7 +187,8 @@ module omnibus_rv64_cpu #(
     logic [31:0]  if_inst, if_raw, if_exp;
     logic [63:0]  fpc_next;
     assign fpc_next = fpc + ((half_v || if_c || if_split) ? 64'd2 : 64'd4);
-    assign if_hit   = iu_hit && ic_hit;
+    assign if_hit   = iu_hit && ic_hit && ic_ok;
+    assign ic_nset  = redirect ? redirect_pc[11:5] : (d_ready && if_hit && !if_fault) ? fpc_next[11:5] : fpc[11:5];
     assign if_fault = iu_fault;
     assign if_par   = if_line[{fpc[4:1], 4'd0} +: 16];
     assign if_c     = !half_v && (if_par[1:0] != 2'b11);
@@ -482,7 +485,7 @@ module omnibus_rv64_cpu #(
         ld_need   = half ? need_wide[15:8] : need_wide[7:0];
         // Under TSO a load that only partly overlaps a waiting store waits for it to drain.
         ld_part   = tso_memory_en && ((ld_fwd & ld_need) != 8'd0) && ((ld_fwd & ld_need) != ld_need);
-        ld_ok     = dc_hit && !ld_part;
+        ld_ok     = dc_hit && dc_ok && !ld_part;
         ld_pair   = half ? {ld_dword, ld_lo} : {64'd0, ld_dword};
         if (!is_ram(pa_now)) ld_pair = {64'd0, bus_rdata[63:0]};
         ld_shift  = 64'(ld_pair >> {ea[2:0], 3'd0});
@@ -1099,7 +1102,7 @@ module omnibus_rv64_cpu #(
     typedef enum logic [2:0] { O_NONE, O_DATA, O_FETCH, O_STORE, O_WALK } owner_t;
     owner_t owner;
     logic i_req;
-    assign i_req   = iu_hit && !if_hit;
+    assign i_req   = iu_hit && !ic_hit;
     assign w_ack   = (owner == O_WALK) && bus_ack;
     assign w_pte   = bus_rdata[{w_addr[4:3], 6'd0} +: 64];
     assign d_pend  = (owner == O_DATA);
@@ -1144,12 +1147,13 @@ module omnibus_rv64_cpu #(
     assign l1_inval  = (own_write && owner != O_STORE) || snoop_valid;
     assign l1_maddr  = snoop_valid ? snoop_addr[31:5] : bus_addr[31:5];
     assign l1_wdata  = dc_fill ? bus_rdata : bus_wdata;
+    assign dc_nset   = m_ready ? alu_res[11:5] : va_now[11:5];
     omnibus_l1 u_icache (
-        .clk(clk), .rst_n(rst_n), .raddr({iu_page, fpc[11:5]}), .hit(ic_hit), .line(if_line), .maddr(l1_maddr),
+        .clk(clk), .rst_n(rst_n), .nset(ic_nset), .raddr({iu_page, fpc[11:5]}), .hit(ic_hit), .ok(ic_ok), .line(if_line), .maddr(l1_maddr),
         .fill(ic_fill), .update(1'b0), .invalidate(own_write || snoop_valid), .wdata(bus_rdata), .wstrb(32'd0)
     );
     omnibus_l1 u_dcache (
-        .clk(clk), .rst_n(rst_n), .raddr(pa_now[31:5]), .hit(dc_hit), .line(dc_line), .maddr(l1_maddr),
+        .clk(clk), .rst_n(rst_n), .nset(dc_nset), .raddr(pa_now[31:5]), .hit(dc_hit), .ok(dc_ok), .line(dc_line), .maddr(l1_maddr),
         .fill(dc_fill), .update(own_write && owner == O_STORE), .invalidate(l1_inval), .wdata(l1_wdata), .wstrb(bus_wstrb)
     );
 endmodule
