@@ -2,6 +2,7 @@
 #   TOP=<module> PS=<clock period, ps> DIR=<work dir of synth.sh> sta -exit sta.tcl          (or openroad -exit, with LEFS="tech.lef cells.lef")
 if {[info exists ::env(LEFS)]} { foreach f $::env(LEFS) { read_lef $f } }        ;# only the openroad binary needs these
 read_liberty $::env(DIR)/cells.lib
+if {[file exists $::env(DIR)/sram.lib]} { read_liberty $::env(DIR)/sram.lib }
 read_verilog $::env(DIR)/netlist.v
 link_design $::env(TOP)
 set p [expr {$::env(PS) / 1000.0}]
